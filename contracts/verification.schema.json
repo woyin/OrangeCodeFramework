@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OCF verification report v1",
+  "type": "object",
+  "required": ["schemaVersion", "revision", "status", "checks", "diagnostics"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "revision": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "status": { "$ref": "#/$defs/status" },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+    "diagnostics": { "type": "array", "items": { "$ref": "diagnostic.schema.json" } },
+    "fallbackReason": { "$ref": "#/$defs/text" }
+  },
+  "if": { "properties": { "status": { "const": "pass" } } },
+  "then": {
+    "properties": {
+      "checks": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "object", "properties": { "status": { "const": "pass" } } }
+      }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["pass", "fail", "error", "not-run"] },
+    "check": {
+      "type": "object",
+      "required": ["id", "status", "durationMs", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "status": { "$ref": "#/$defs/status" },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "command": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "exitCode": { "type": "integer", "minimum": 0 },
+        "reportPath": { "$ref": "#/$defs/text" },
+        "reason": { "$ref": "#/$defs/text" }
+      },
+      "if": { "properties": { "status": { "const": "pass" } } },
+      "then": { "properties": { "exitCode": { "const": 0 } } },
+      "else": {
+        "if": { "properties": { "status": { "enum": ["error", "not-run"] } } },
+        "then": { "required": ["reason"] }
+      }
+    }
+  }
+}
