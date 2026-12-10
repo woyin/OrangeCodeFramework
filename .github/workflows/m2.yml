@@ -1,0 +1,37 @@
+name: M2 architecture checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build and test the native analyzer
+        working-directory: go/analyzer
+        env:
+          GOWORK: "off"
+        run: |
+          go vet ./...
+          go test -race -cover ./...
+          mkdir -p ../../.ocf/bin
+          go build -mod=readonly -o ../../.ocf/bin/orangecode-go-analyzer ./cmd/orangecode-go-analyzer
+      - name: Cache the Go starter dependencies for offline static analysis
+        working-directory: packages/create-ocf/templates/serve
+        run: GOWORK=off go mod download
+      - run: node --test contracts/tests/m2-protocols.test.mjs
+      - run: corepack pnpm --filter @orangecode/core typecheck
+      - run: corepack pnpm --filter @orangecode/cli typecheck
+      - run: corepack pnpm --filter @orangecode/core test
+      - run: node --test packages/cli/tests/*.test.mjs

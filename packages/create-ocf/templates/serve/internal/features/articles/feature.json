@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.0",
+  "id": "articles",
+  "stack": "serve",
+  "name": "Starter article service",
+  "description": "Serve the article list from the configured source.",
+  "entrypoint": "http.go#ListHandler",
+  "publicSymbols": ["ListHandler"],
+  "dependencies": [],
+  "operations": [
+    {
+      "id": "articles.list",
+      "handler": "http.go#ListHandler",
+      "httpOperationId": "listArticles",
+      "effects": ["read"]
+    }
+  ],
+  "rules": [],
+  "acceptance": [
+    {
+      "id": "OS-01",
+      "description": "Serve the shared articles response or report unavailable storage.",
+      "tests": ["http_test.go#TestListHandler"]
+    }
+  ]
+}

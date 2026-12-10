@@ -68,7 +68,11 @@ function argumentsFor<T extends NonNullable<ParseArgsConfig['options']>>(args: s
   return parsed.values;
 }
 
-function main([command, ...args]: string[]): number {
+async function main([command, ...args]: string[]): Promise<number> {
+  if (command && ['scan', 'generate', 'inspect', 'context', 'graph', 'impact', 'check'].includes(command)) {
+    const { projectCommand } = await import('./project-command.ts');
+    return projectCommand(process.cwd(), command, args);
+  }
   if (command === 'doctor') return doctor(argumentsFor(args, { json: { type: 'boolean' } }).json ?? false);
   if (command !== 'init') throw new ScaffoldInputError(usage);
 
@@ -79,7 +83,7 @@ function main([command, ...args]: string[]): number {
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   const failure = error as NodeJS.ErrnoException;
   console.error(failure.message);

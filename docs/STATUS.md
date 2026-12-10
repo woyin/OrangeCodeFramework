@@ -1,6 +1,6 @@
 # 开发状态
 
-M0 与 M1 的本地工作已验证。M2 已开始。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
+M0 至 M2 的本地工作已验证。当前实施 M3。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
 
 ## M0 交付
 
@@ -9,7 +9,7 @@ M0 与 M1 的本地工作已验证。M2 已开始。原始设计导入提交为 
 
 ## 实施状态与外部依赖
 
-- M2 实现特性清单、TypeScript/Vue 与 Go 静态索引、图谱、上下文和生成。图谱与上下文协议先通过了结构校验。
+- M3 实现 OrangeView 和 OrangeServe 公共运行时、开发与生产构建命令以及原生质量验证。
 - 正式实验前仍需确认预算上限、模型访问和独立评审者。评分、性能对标和独立 CMS 验收状态均为 `NOT_RUN`。
 - CI 工作流已添加。远端 CI 尚未执行。后续框架 API 和发布门禁尚待验证。
 
@@ -40,3 +40,15 @@ M0 与 M1 的本地工作已验证。M2 已开始。原始设计导入提交为 
 - 生成的 Go 模块在 `GOWORK=off` 下通过 `go build ./...`、`go vet ./...` 和 `go test -race ./...`。Staticcheck 0.8.2 和 govulncheck 1.10.0 均退出 0。后者当次未报告漏洞。结合单测和进程覆盖数据，手写 Go 覆盖 63/66 条语句。生成的 DTO 和 sqlc 文件排除在覆盖率统计外。Go 原生覆盖率按语句计算。重复生成的输出一致。
 - `corepack pnpm test:m1` 退出 0。Chromium 中通过独立 Vue、独立 Go 和全栈 3 项。完整链路用 PostgreSQL 17.12，直接修改数据库后刷新网页即可看到更新。实际 HTTP 响应通过共享 OpenAPI 结构校验。复现和覆盖证据目录见 [M1 集成说明](../tests/m1/README.md)。
 - 单独的变更语句覆盖率未计算。远端 CI 和发布环境仍待验证。
+
+## M2 证据
+
+- 实现了 `scan`、`inspect`、`context`、`graph`、`impact`、`check` 和 `generate`。契约和运行命令见 [共享协议](../specs/02-protocols.md)与 [CLI 指南](../packages/cli/README.md)。
+- 同一全栈样例的 Vue 和 Go 特性链接到 `listArticles`。JSON 图谱和有来源的上下文包通过 Schema。测试覆盖跨目录确定性、改动和删除、未知引用、依赖方向、公开入口及循环。
+- Git 历史图谱只读取有限大小的普通文件。测试证明前端源码在目标提交删除后，仍能从基准图谱找到受影响测试。历史不可用和未索引变更会提示完整验证。
+- `generate --check` 能检查版本漂移。生成器拒绝覆盖没有所有权标记的文件，并测试了重复生成的一致性。Go 生成支持 Linux 和 macOS 路径。Linux 的完整远端 CI 仍无运行证据。
+- Go 分析器通过 `go test -race -cover ./...` 和 `go vet ./...`。库和命令包分别覆盖 96.4% 和 95.7% 的 Go 语句。Staticcheck 和 govulncheck 均退出 0。
+- 严格 TypeScript 检查和 Node 专项测试通过。CLI 与脚手架的合计分支覆盖率达到 86.09%。Node 报告按行、分支和函数统计。差异覆盖率尚未测量。
+- 因 Go 处理 build tags 与 TypeScript 动态导入均存在静态分析边界，未知依赖保留为图谱证据，触发保守回退。并发输入改动可标记图谱过时，相关实时竞争未单独做集成测试。
+
+从 M2 暂存树的独立导出目录重新安装冻结依赖并构建 Go 分析器。2 项协议、41 项 Core、27 项 CLI 测试均通过。该次导出的 CLI 和 Core 严格类型检查退出 0。此前 M1 浏览器回归 3 项再次通过。

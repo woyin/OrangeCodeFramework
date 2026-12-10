@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import { isStack, type Stack } from '../create-ocf/scaffold.ts';
+import type { ProjectConfig } from '../core/src/protocol.ts';
 
 type ConfigStatus =
   | { status: 'not-found' }
@@ -53,7 +54,7 @@ function checkPath(root: string, pathname: unknown, directory: boolean): void {
   }
 }
 
-function validateConfig(value: unknown, root: string): Stack {
+function validateConfig(value: unknown, root: string): ProjectConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a configuration object');
   const config = value as Record<string, unknown>;
   if (config.schemaVersion !== '1.0') throw new Error('Unsupported configuration schemaVersion');
@@ -68,7 +69,7 @@ function validateConfig(value: unknown, root: string): Stack {
   }
   checkPath(root, config.openapi, false);
   for (const directory of directories) checkPath(root, config[directory], true);
-  return config.stack;
+  return config as unknown as ProjectConfig;
 }
 
 export function checkConfig(root: string): ConfigStatus {
@@ -81,9 +82,15 @@ export function checkConfig(root: string): ConfigStatus {
     return { status: 'invalid', reason: failure.code ? `Cannot access ocf.config.json (${failure.code})` : failure.message };
   }
   try {
-    const config = parseStrictJson(readFileSync(filename, 'utf8'));
-    return { status: 'valid', stack: validateConfig(config, root) };
+    return { status: 'valid', stack: readProjectConfig(root).stack };
   } catch (error) {
     return { status: 'invalid', reason: (error as Error).message };
   }
+}
+
+/** Loads the same configuration shape that doctor checks. */
+export function readProjectConfig(root: string): ProjectConfig {
+  const filename = join(root, 'ocf.config.json');
+  if (!lstatSync(filename).isFile()) throw new Error('ocf.config.json must be a regular file');
+  return validateConfig(parseStrictJson(readFileSync(filename, 'utf8')), root);
 }
