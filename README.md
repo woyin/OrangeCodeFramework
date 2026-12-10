@@ -44,3 +44,15 @@
 | `SOURCES.md` | 英文技术资料与引用边界 |
 
 所有规范均为工程设计，不是已经实现的功能。英文规范旨在方便 Agent 使用；中文入口给项目负责人阅读。具体阈值、名称、架构及对标分组均为建议默认决策，应在实验冻结前记录调整，禁止事后修改以美化结果。
+
+## 本地验证
+
+使用 `.node-version` 和 `.go-version` 中的版本。Corepack 从 `package.json` 读取 pnpm 版本。在仓库根目录运行以下命令。
+
+```sh
+corepack pnpm install --frozen-lockfile --ignore-scripts
+corepack pnpm check:contracts
+corepack pnpm test:m0
+```
+
+当前里程碑、验证结果和待确认事项见 [开发状态](docs/STATUS.md)。
