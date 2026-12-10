@@ -1,0 +1,4 @@
+{
+  "statusCode": 503,
+  "body": { "ready": true }
+}
