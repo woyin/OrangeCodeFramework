@@ -8,10 +8,12 @@
   },
   "scripts": {
     "check:contracts": "node scripts/check-contracts.mjs",
-    "test:m0": "node --test scripts/tests/*.test.mjs benchmarks/evaluator/*.test.mjs"
+    "test:m0": "node --test scripts/tests/*.test.mjs benchmarks/evaluator/*.test.mjs",
+    "test:m1": "playwright test --config tests/m1/playwright.config.mjs"
   },
   "devDependencies": {
     "@apidevtools/swagger-parser": "13.1.0",
+    "@playwright/test": "1.65.2",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "openapi-typescript": "7.13.0"

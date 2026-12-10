@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1.0",
+  "id": "articles",
+  "stack": "view",
+  "name": "Starter articles",
+  "description": "Display an article list in the starter application.",
+  "entrypoint": "index.ts",
+  "publicSymbols": ["ArticleListView", "listArticles"],
+  "dependencies": [],
+  "routes": [
+    {
+      "id": "articles.index",
+      "path": "/articles",
+      "component": "ArticleListView.vue"
+    }
+  ],
+  "operations": [
+    {
+      "id": "articles.list",
+      "handler": "operations.ts#listArticles",
+      "httpOperationId": "listArticles",
+      "effects": ["read"]
+    }
+  ],
+  "rules": [],
+  "acceptance": [
+    {
+      "id": "OV-01",
+      "description": "Read starter articles from the configured source.",
+      "tests": ["ArticleListView.test.ts", "operations.test.ts"]
+    }
+  ]
+}

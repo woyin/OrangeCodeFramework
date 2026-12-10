@@ -1,0 +1,33 @@
+name: M1 starter checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  starters:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - run: corepack pnpm --filter @orangecode/cli typecheck
+      - run: node --test packages/cli/tests/ocf.test.mjs
+      - name: Test the Go starter module
+        working-directory: packages/create-ocf/templates/serve
+        env:
+          GOWORK: "off"
+        run: |
+          go vet ./...
+          go test -race ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - run: corepack pnpm exec playwright install --with-deps chromium
+      - run: corepack pnpm test:m1

@@ -56,3 +56,30 @@ corepack pnpm test:m0
 ```
 
 当前里程碑、验证结果和待确认事项见 [开发状态](docs/STATUS.md)。
+
+## M1 脚手架
+
+在仓库根目录生成项目。用 `view` 只生成前端，用 `serve` 只生成后端，用 `full` 连接两端。目标应是当前目录下尚未创建的目录或空目录。
+
+```sh
+node packages/cli/ocf.mjs init --stack full --dir example-app
+(cd example-app && node ../packages/cli/ocf.mjs doctor --json)
+```
+
+在一个终端中从 `example-app/backend` 运行 `go run ./cmd/server`。在另一个终端中从 `example-app/frontend` 安装并启动前端。
+
+```sh
+corepack pnpm install --frozen-lockfile --ignore-scripts
+corepack pnpm dev
+```
+
+打开 Vite 输出的本地地址。全栈模式默认把 `/api/` 请求转发至 `http://127.0.0.1:8080`。单独启动 Vue 或未给 Go 设置 `DATABASE_URL` 时，样例使用内置文章数据。
+
+如需连接已有 PostgreSQL，先在后端终端设置 `DATABASE_URL`，再依次运行 `go run ./cmd/server migrate`、`go run ./cmd/server seed` 和 `go run ./cmd/server`。样例应显示从数据库返回的 `Orange PostgreSQL article`。
+
+在仓库根目录安装 Chromium，然后运行包括独立 Vue、独立 Go 和完整链路的端到端测试。完整链路需要 Docker。
+
+```sh
+corepack pnpm exec playwright install chromium
+corepack pnpm test:m1
+```
