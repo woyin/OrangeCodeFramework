@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OCF diagnostic v1",
+  "type": "object",
+  "properties": {
+    "code": {
+      "type": "string",
+      "pattern": "^(OCF-[A-Z]+|OV|OS)-[A-Z0-9-]+$"
+    },
+    "severity": {
+      "enum": [
+        "error",
+        "warning",
+        "info"
+      ]
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    },
+    "category": {
+      "type": "string"
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "symbol": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rule": {
+      "type": "string"
+    },
+    "suggestedFix": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "certainty": {
+          "enum": [
+            "confirmed",
+            "candidate"
+          ]
+        },
+        "autoFixable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "description",
+        "certainty",
+        "autoFixable"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "code",
+    "severity",
+    "message",
+    "category",
+    "evidence"
+  ],
+  "additionalProperties": false
+}

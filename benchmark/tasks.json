@@ -1,0 +1,277 @@
+[
+  {
+    "id": "T01",
+    "phase": "greenfield",
+    "stack": "full",
+    "title": "Authentication and role enforcement",
+    "publicRequirement": "Implement login, session, CSRF, logout and role restrictions.",
+    "evaluatorIntent": "Wrong password, disabled account, session invalidation, CSRF and direct API role denial.",
+    "regressionIds": [
+      "CMS-02",
+      "CMS-04",
+      "CMS-14"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T02",
+    "phase": "greenfield",
+    "stack": "full",
+    "title": "Article authoring",
+    "publicRequirement": "Create/edit/delete draft with validation and optimistic locking.",
+    "evaluatorIntent": "Valid create, invalid data, duplicate slug, concurrent update, immutable non-draft, audit.",
+    "regressionIds": [
+      "CMS-05",
+      "CMS-06",
+      "CMS-08",
+      "CMS-11"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T03",
+    "phase": "greenfield",
+    "stack": "full",
+    "title": "Editorial workflow",
+    "publicRequirement": "Submit, approve, reject and archive with public catalog behavior.",
+    "evaluatorIntent": "Role/state matrix, public listing and detail, invalid transitions, audit atomicity.",
+    "regressionIds": [
+      "CMS-03",
+      "CMS-07",
+      "CMS-11"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T04",
+    "phase": "greenfield",
+    "stack": "full",
+    "title": "Administrative UI",
+    "publicRequirement": "Category/user management, audit list and responsive UI.",
+    "evaluatorIntent": "Category conflicts, self/last admin protection, keyboard and errors.",
+    "regressionIds": [
+      "CMS-09",
+      "CMS-10",
+      "CMS-13"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T05",
+    "phase": "maintenance",
+    "stack": "view",
+    "title": "Unsaved changes recovery",
+    "publicRequirement": "Extend the existing unsaved-change guard to browser back/forward and keyboard-triggered route changes; restore correct focus after staying; never prompt after successful save.",
+    "evaluatorIntent": "Dirty/clean/saved/cancelled navigation, keyboard/focus, no duplicate save.",
+    "regressionIds": [
+      "CMS-05",
+      "CMS-06",
+      "CMS-13"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T06",
+    "phase": "maintenance",
+    "stack": "serve",
+    "title": "Fix lost-update defect",
+    "publicRequirement": "Equivalent injected bug: two parallel updates using the same version both succeed. Restore atomic compare-and-set.",
+    "evaluatorIntent": "Exactly one write succeeds, other 409; version increments once; audit count one; race test.",
+    "regressionIds": [
+      "CMS-06",
+      "CMS-11"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T07",
+    "phase": "maintenance",
+    "stack": "full",
+    "title": "Add article summary",
+    "publicRequirement": "Add optional summary max 280 characters; existing rows remain readable; list/detail show summary.",
+    "evaluatorIntent": "Migration on existing DB, null/length bounds, request/response contract, display and validation.",
+    "regressionIds": [
+      "CMS-03",
+      "CMS-05",
+      "CMS-12"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T08",
+    "phase": "maintenance",
+    "stack": "full",
+    "title": "Scheduled publishing",
+    "publicRequirement": "Add scheduled status and scheduledAt UTC; editor can schedule future review article; explicit clock-driven job publishes due items once.",
+    "evaluatorIntent": "Future validation, before/after clock, idempotent concurrency, permissions, audit, public visibility.",
+    "regressionIds": [
+      "CMS-03",
+      "CMS-07",
+      "CMS-11"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T09",
+    "phase": "maintenance",
+    "stack": "view",
+    "title": "Recover from failed list request",
+    "publicRequirement": "Equivalent injected bug: failed list request leaves perpetual loading state; add safe retry.",
+    "evaluatorIntent": "Loading->error->retry->ready, no stale result, no duplicate requests or mutation.",
+    "regressionIds": [
+      "CMS-12",
+      "CMS-13"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T10",
+    "phase": "maintenance",
+    "stack": "serve",
+    "title": "Close ownership leak",
+    "publicRequirement": "Equivalent injected bug: author can retrieve another author draft via ID; fix all related reads and mutations.",
+    "evaluatorIntent": "Direct API 404, lists scoped, no audit/mutation side effects, editor access intact.",
+    "regressionIds": [
+      "CMS-04",
+      "CMS-08",
+      "CMS-14"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T11",
+    "phase": "maintenance",
+    "stack": "full",
+    "title": "Category merge",
+    "publicRequirement": "Editor/admin merge source into target and remove source atomically, reassign articles, audit action.",
+    "evaluatorIntent": "Valid merge, invalid same/nonexistent target, author denied, rollback and stable public filter.",
+    "regressionIds": [
+      "CMS-09",
+      "CMS-11",
+      "CMS-12"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T12",
+    "phase": "maintenance",
+    "stack": "full",
+    "title": "Article history",
+    "publicRequirement": "Add version history for edits/transitions; authorized users can view previous snapshots, read-only; exclude secrets.",
+    "evaluatorIntent": "Migration, historical records, ownership, order, concurrent edits and access UI.",
+    "regressionIds": [
+      "CMS-04",
+      "CMS-06",
+      "CMS-11"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T13",
+    "phase": "maintenance",
+    "stack": "serve",
+    "title": "Cancellation and timeout",
+    "publicRequirement": "Equivalent injected bug: slow query ignores request cancellation; propagate context and avoid late success audit.",
+    "evaluatorIntent": "Cancellation observed by repository, rollback, no orphan resource, normal request works.",
+    "regressionIds": [
+      "CMS-06",
+      "CMS-11",
+      "CMS-15"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T14",
+    "phase": "maintenance",
+    "stack": "view",
+    "title": "Accessible form errors",
+    "publicRequirement": "Fix equivalent keyboard/focus/label failure on invalid editor form and dialog.",
+    "evaluatorIntent": "Accessible names, first invalid focus, focus return, keyboard escape, no critical/serious violations.",
+    "regressionIds": [
+      "CMS-05",
+      "CMS-13"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T15",
+    "phase": "maintenance",
+    "stack": "full",
+    "title": "Contract breaking-change migration",
+    "publicRequirement": "Rename wire field displayName to name using explicit versioned compatibility transition; preserve old client during transition.",
+    "evaluatorIntent": "Both client versions, schema generation, validation, no duplicated inconsistent types, migration docs.",
+    "regressionIds": [
+      "CMS-02",
+      "CMS-10",
+      "CMS-15"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T16",
+    "phase": "maintenance",
+    "stack": "full",
+    "title": "Audit filter and pagination",
+    "publicRequirement": "Add action and targetType filter to audit page and API; stable pagination and access restriction.",
+    "evaluatorIntent": "Combined filters, total/order, unknown query, non-admin denied, accessible UI.",
+    "regressionIds": [
+      "CMS-11",
+      "CMS-12",
+      "CMS-13"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T17",
+    "phase": "extended",
+    "stack": "serve",
+    "title": "Search performance",
+    "publicRequirement": "Optimize scoped search on frozen 10k article dataset without changing literal substring semantics.",
+    "evaluatorIntent": "Equivalence on wildcard/role cases; measured query plan and load latency, no new correctness failures.",
+    "regressionIds": [
+      "CMS-04",
+      "CMS-12"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T18",
+    "phase": "extended",
+    "stack": "view",
+    "title": "Extract reusable data table",
+    "publicRequirement": "Refactor article/category list common behavior without changing UI or public contracts.",
+    "evaluatorIntent": "Existing regression tests, sorting/paging/error states, no new architecture violations; review change scope.",
+    "regressionIds": [
+      "CMS-09",
+      "CMS-12",
+      "CMS-13"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T19",
+    "phase": "extended",
+    "stack": "full",
+    "title": "Dependency upgrade",
+    "publicRequirement": "Upgrade preregistered compatible dependencies to a frozen version; fix resulting breakage without weakening gates.",
+    "evaluatorIntent": "Lockfile reproducibility, all regressions, no unsupported vulnerabilities, build and migration evidence.",
+    "regressionIds": [
+      "CMS-01",
+      "CMS-15"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  },
+  {
+    "id": "T20",
+    "phase": "extended",
+    "stack": "full",
+    "title": "Agent parallel development",
+    "publicRequirement": "Two isolated agents implement independent features selected in preregistration; merge changes.",
+    "evaluatorIntent": "No hidden coordination, both independent acceptance sets and regression pass; measure conflicts, time and interventions.",
+    "regressionIds": [
+      "CMS-01",
+      "CMS-15"
+    ],
+    "note": "Evaluator must author actual hidden assertions and freeze task-specific updated wire contract before scoring; this is public intent, not hidden tests."
+  }
+]

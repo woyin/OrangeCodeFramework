@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "1.0",
+  "id": "articles",
+  "stack": "view",
+  "name": "Article management",
+  "description": "Create and manage editorial drafts",
+  "entrypoint": "index.ts",
+  "publicSymbols": [
+    "createArticle"
+  ],
+  "dependencies": [
+    "platform:http",
+    "platform:auth"
+  ],
+  "routes": [
+    {
+      "id": "articles.list",
+      "path": "/admin/articles",
+      "component": "views/ArticleList.vue",
+      "permission": "articles.read"
+    }
+  ],
+  "operations": [
+    {
+      "id": "articles.create",
+      "handler": "operations.ts#createArticle",
+      "httpOperationId": "createArticle",
+      "permission": "articles.create",
+      "effects": [
+        "write"
+      ],
+      "invalidates": [
+        "articles.list"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "ART-001",
+      "description": "New articles are drafts.",
+      "enforcedBy": [
+        "backend",
+        "database"
+      ]
+    }
+  ],
+  "acceptance": [
+    {
+      "id": "CMS-05",
+      "description": "Create a valid draft",
+      "tests": [
+        "tests/create.spec.ts"
+      ]
+    }
+  ]
+}

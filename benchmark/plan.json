@@ -1,0 +1,113 @@
+{
+  "schemaVersion": "1.0",
+  "status": "PROPOSED_NOT_RUN",
+  "primaryControl": "B",
+  "primaryTreatment": "E",
+  "mandatoryQualificationArms": [
+    "B",
+    "C",
+    "D",
+    "E"
+  ],
+  "secondaryArms": [
+    "A",
+    "F"
+  ],
+  "randomizationSeed": 20261210,
+  "greenfield": {
+    "repetitionsPerPrimaryArm": 3,
+    "wallSeconds": 7200,
+    "tokenCeiling": 500000,
+    "toolCallCeiling": 300
+  },
+  "maintenance": {
+    "taskIds": [
+      "T05",
+      "T06",
+      "T07",
+      "T08",
+      "T09",
+      "T10",
+      "T11",
+      "T12",
+      "T13",
+      "T14",
+      "T15",
+      "T16"
+    ],
+    "repetitionsPerPrimaryArmTask": 3,
+    "wallSeconds": 1800,
+    "tokenCeiling": 100000,
+    "toolCallCeiling": 100
+  },
+  "factorial": {
+    "arms": [
+      "B",
+      "C",
+      "D",
+      "E"
+    ],
+    "taskIds": [
+      "T05",
+      "T06",
+      "T08",
+      "T10",
+      "T13",
+      "T15"
+    ],
+    "repetitionsPerArmTask": 3
+  },
+  "contextAblation": {
+    "taskIds": [
+      "T06",
+      "T08",
+      "T13",
+      "T15"
+    ],
+    "repetitionsPerConditionTask": 3
+  },
+  "sequential": {
+    "minimumChanges": 8,
+    "order": [
+      "T05",
+      "T07",
+      "T08",
+      "T10",
+      "T11",
+      "T12",
+      "T15",
+      "T16"
+    ]
+  },
+  "runtime": {
+    "ratesPerSecond": [
+      50,
+      100,
+      200
+    ],
+    "warmupSeconds": 60,
+    "sampleSeconds": 180,
+    "cooldownSeconds": 30,
+    "repetitions": 5,
+    "frontendColdRepeats": 10,
+    "frontendWarmRepeats": 10,
+    "seedArticles": 10000,
+    "seedUsers": 100,
+    "seedCategories": 100
+  },
+  "targets": {
+    "maintenanceSuccessNoninferiorityMarginPP": -5,
+    "aspirationalSuccessGainPP": 10,
+    "medianActualTokenOrCostReductionPct": 25,
+    "medianWallTimeReductionPct": 20,
+    "backendP95MaxRegressionPct": 10,
+    "backendPeakRSSMaxRegressionPct": 15,
+    "frontendInitialGzipMaxRegressionPct": 15,
+    "frontendNavigationP95MaxRegressionPct": 10,
+    "maxHTTPErrorRatePct": 1,
+    "bootstrapResamples": 2000,
+    "confidenceLevel": 0.95
+  },
+  "approvalRequired": true,
+  "notes": "Freeze actual model/provider, snapshots, evaluator, task variants, limits, allowed resources and analysis before scored runs. No paid runs without owner approval."
+}

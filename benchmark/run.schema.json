@@ -1,0 +1,345 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OCF benchmark run record v1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "experimentId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "arm": {
+      "enum": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "E",
+        "F",
+        "E-no-context",
+        "E-no-policy-feedback"
+      ]
+    },
+    "phase": {
+      "enum": [
+        "pilot",
+        "greenfield",
+        "maintenance",
+        "sequential",
+        "ablation",
+        "runtime"
+      ]
+    },
+    "taskId": {
+      "type": "string"
+    },
+    "repetition": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "model": {
+      "type": "string"
+    },
+    "harness": {
+      "type": "string"
+    },
+    "frameworkCommit": {
+      "type": "string"
+    },
+    "starterCommit": {
+      "type": "string"
+    },
+    "evaluatorCommit": {
+      "type": "string"
+    },
+    "planHash": {
+      "type": "string"
+    },
+    "environmentId": {
+      "type": "string"
+    },
+    "startAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "endAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "status": {
+      "enum": [
+        "pass",
+        "fail",
+        "timeout",
+        "budget_exhausted",
+        "infrastructure_error",
+        "not_run"
+      ]
+    },
+    "fullSuccess": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "firstPassSuccess": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "acceptance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "not_run"
+            ]
+          },
+          "weight": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "critical": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "weight",
+          "critical"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "wallMs": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "evaluatorMs": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "outputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cachedInputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "reasoningTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "totalTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "billedCost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "semantics": {
+          "type": "string"
+        },
+        "missingReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "cachedInputTokens",
+        "reasoningTokens",
+        "totalTokens",
+        "billedCost",
+        "currency",
+        "provider",
+        "semantics",
+        "missingReason"
+      ],
+      "additionalProperties": false
+    },
+    "toolCalls": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "repairIterations": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "contextBytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "authoredFilesChanged": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "generatedFilesChanged": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "authoredLinesChanged": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "humanInterventions": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "criticalRegressions": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "architectureViolations": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "reports": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "missingReasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "experimentId",
+    "runId",
+    "arm",
+    "phase",
+    "taskId",
+    "repetition",
+    "seed",
+    "model",
+    "harness",
+    "frameworkCommit",
+    "starterCommit",
+    "evaluatorCommit",
+    "planHash",
+    "environmentId",
+    "startAt",
+    "endAt",
+    "status",
+    "fullSuccess",
+    "firstPassSuccess",
+    "acceptance",
+    "wallMs",
+    "evaluatorMs",
+    "usage",
+    "toolCalls",
+    "repairIterations",
+    "contextBytes",
+    "authoredFilesChanged",
+    "generatedFilesChanged",
+    "authoredLinesChanged",
+    "humanInterventions",
+    "criticalRegressions",
+    "architectureViolations",
+    "reports",
+    "missingReasons",
+    "notes"
+  ],
+  "additionalProperties": false
+}
