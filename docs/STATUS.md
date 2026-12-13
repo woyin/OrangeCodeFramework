@@ -1,6 +1,6 @@
 # 开发状态
 
-已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本地 M0 回归 334/334、浏览器覆盖率回归 11/11，B/E CMS 公开资格检查各 71/71。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。P1 复核完成 11 次，其余 7 次因当时会话预算上限未启动。当前真实试点仍缺经授权的宿主 provider，未注入时 `pilot-live` 失败关闭，CLI 退出 3。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu、macos 和 windows 上通过。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
+已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本地 M0 回归 334/334、浏览器覆盖率回归 11/11，B/E CMS 公开资格检查各 71/71。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。P1 复核以 DeepSeek V4.1 flash（thinking medium）完成全部 18 次，17 次通过、1 次实现失败，模型回执合计 $2.0206。D2 独立验收工具链已冻结 B/E 快照并以 71/71 通过，但 `formal:false`，独立评审未进行。D3 Stage-2 计划生成 102 个 cell，4 道门禁中仅 D2 manifest 通过，其余 3 道按设计拒绝。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu、macos 和 windows 上通过。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
 
 ## M0 交付
 
@@ -10,7 +10,7 @@
 ## 实施状态与外部依赖
 
 - M3 已完成 OrangeView 与 OrangeServe 公共运行时、开发/生产构建命令以及 `ocf verify --full --json` 全链路验证（本地 17/17 项检查退出 0）。
-- 正式实验前仍需确认预算上限、模型访问和独立评审者。评分、性能对标和独立 CMS 验收状态均为 `NOT_RUN`。
+- 预算已获 $100 授权，DeepSeek V4.1 flash medium 的真实访问已验证（18 次，$2.02）。正式 Stage-2 仍需独立评审者签署资格记录、冻结模型单价并出具预算批准文件。评分、性能对标和正式独立 CMS 验收状态仍为 `NOT_RUN`。
 - 远端 CI 已执行。GitHub Actions 上 M0（ubuntu、macos、windows）与 M1–M3（ubuntu）全部通过；三个系统均为强制门禁。框架 API 和发布门禁仍待验证。
 
 ## M0 验证
@@ -154,6 +154,28 @@ M3 核查期间定位并修复的缺陷：
 - DeepSeek low 子代理实现了 `node scripts/pilot-offline.mjs --run-id pilot-B-T06-1 --json`。入口在临时工作区串联准备、冻结预算控制和 v1.1 记录校验。合成计数只写入冒烟摘要，实验格式记录保留 `not_run` 与空用量。22 项试点测试通过。当前项目的 Fabric 100 美元配置已通过三名子代理的实际启动验证。
 
 - 试点运行器用量按组拆分（读取 `.ocf/bench/p1-lWjTxX55/agents-summary.json`，18 条记录中 11 条 `completed`、7 条无 `run`/`usage` 即未运行）：Arm B 3 次，输入 179,600、输出 26,704、缓存读 1,994,240、费用 $0.8257；Arm E 4 次，输入 236,373、输出 33,900、缓存读 3,176,448、费用 $1.1294；Arm E-no-context 4 次，输入 226,865、输出 37,089、缓存读 3,241,728、费用 $1.1488。合计 11 次 $3.1039，与已记录的 $3.1038476 一致。该拆分只反映 CLI 回执用量，真实预算门禁与 Stage-2 仍未通过。
+
+### D1 完成：18 次 Pilot 全量重跑（DeepSeek V4.1 flash medium）
+
+- 模型与预算：`group/deepseek-v4-1-flash`，thinking `medium`，授权上限 $100，实际回执合计 **$2.0206**。此前 Sol 6.2 low 的 11 次记录保留为历史证据，不与本轮混算。
+- 结果：18/18 完成，**17 通过，1 失败**，基础设施错误 0，v1.1 记录校验 18/18 退出 0。按组：B 6/6，E 6/6，E-no-context 5/6。
+- 唯一失败：`pilot-E-no-context-T08-1` 的 `publication` 检查返回 `NaN` 而非预期发布时刻，属该次实现未按契约返回可解析的 `scheduledAt`；同一任务其余 5 次通过，评估器未变。
+- 用量（含缓存读写）：B 均值 3,920,029 token / 627 秒 / $0.5706；E 均值 4,607,363 token / 627 秒 / $0.7502；E-no-context 均值 4,267,071 token / 558 秒 / $0.6998。
+- 完整性边界：18 次全部超过声明的 100,000 token 上限（按输入+输出+缓存读写合计），说明上限仍只靠提示声明，缺少 provider 侧实时中止。Stage-1 的预算与完整性门禁仍未通过，Stage-2 保持 `NOT_RUN`。
+- 证据：`.ocf/bench/p1d-f4fza4ip/{summary.json,evaluate.log,*.agent.json,*.evaluation.json,*.trace.json}`；工作区与提示由 `.ocf/bench/p1c-q6dYYJKR/` 生成。
+
+### D2 启动：独立验收工具链（本地预演）
+
+- 新增 `benchmarks/evaluator/freeze.mjs`：从 git 提交冻结 arm-b/arm-e 应用源码与 OrangeServe 副本，逐文件 sha256、确定性排序，输出 `benchmarks/snapshots/cms-deb3e2afb373/`（812 KB，含两个 arm 归档与 manifest）。
+- 新增 `benchmarks/evaluator/independent.mjs`：校验 manifest 与归档哈希；在仓库外临时目录解包（仓库内路径、隐藏夹具可达、哈希不符均失败关闭）；启动 PostgreSQL 17.12，构建后端并执行 71 项 CMS 验收；`--task T06|T08|T15` 可选追加隐藏任务。输出 `acceptance.json`，`formal` 恒为 `false`，`independentReview` 恒为 `not_performed`。
+- 实跑：B 与 E 各 `71/71` 通过，退出 0，证据 `.ocf/d2-accept-keaJd7k1/arm-{B,E}/acceptance.json`。这是同作者预演，不能充当正式独立签核。
+
+### D3 启动：Stage-2 计划与门禁
+
+- 新增 `benchmarks/analysis/stage2-plan.mjs`：按真实 D2 manifest 校验归档哈希与 `manifestSha256`，生成确定性 102-cell 计划（E1 6、E2 72、E3 24），固定种子随机化，上限 12,600,000 token / 11,400 次工具调用 / 216,000 秒。未冻结单价时不编造金额。
+- 新增 `benchmarks/analysis/stage2-run.mjs`：四道门禁（D2 manifest、独立资格记录、预算批准、宿主注入 provider）。实跑 `--dry-run`：仅 manifest 通过，其余 3 道拒绝，退出 3，不加载 provider、不产生付费调用。
+- 测试：`node --test scripts/tests/stage2-{plan,run}.test.mjs` 与 `benchmarks/evaluator/independent.test.mjs` 全部通过；`corepack pnpm test:m0` 373/373。
+- 仍未具备：独立评审签署、模型/单价冻结记录、预算批准文件。缺一项即拒绝进入 Stage-2。
 
 ## M6 证据（基准脚手架、真实运行时负载与离线报告）
 
