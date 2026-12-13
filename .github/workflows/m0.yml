@@ -8,20 +8,10 @@ permissions:
 jobs:
   contracts-and-evaluator:
     strategy:
-      # A failing leg must never cancel the others: each OS keeps its own verdict.
+      # Every OS gates on its own verdict; one failure must not cancel the others.
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-latest
-            backlog: false
-          - runner: macos-latest
-            backlog: false
-          # Windows tooling gaps (path separators, symlinks, .cmd shims) are a tracked
-          # backlog item; the leg still runs and stays red until they are fixed.
-          - runner: windows-latest
-            backlog: true
-    # The backlog leg reports its true status without gating the Linux and macOS contract.
-    continue-on-error: ${{ matrix.backlog }}
+        runner: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

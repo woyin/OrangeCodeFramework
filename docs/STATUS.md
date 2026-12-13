@@ -1,6 +1,6 @@
 # 开发状态
 
-已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本地 M0 回归 334/334、浏览器覆盖率回归 11/11，B/E CMS 公开资格检查各 71/71。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。P1 复核完成 11 次，其余 7 次因当时会话预算上限未启动。当前真实试点仍缺经授权的宿主 provider，未注入时 `pilot-live` 失败关闭，CLI 退出 3。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu 上通过，Windows 兼容性仍为积压项。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
+已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本地 M0 回归 334/334、浏览器覆盖率回归 11/11，B/E CMS 公开资格检查各 71/71。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。P1 复核完成 11 次，其余 7 次因当时会话预算上限未启动。当前真实试点仍缺经授权的宿主 provider，未注入时 `pilot-live` 失败关闭，CLI 退出 3。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu、macos 和 windows 上通过。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
 
 ## M0 交付
 
@@ -11,7 +11,7 @@
 
 - M3 已完成 OrangeView 与 OrangeServe 公共运行时、开发/生产构建命令以及 `ocf verify --full --json` 全链路验证（本地 17/17 项检查退出 0）。
 - 正式实验前仍需确认预算上限、模型访问和独立评审者。评分、性能对标和独立 CMS 验收状态均为 `NOT_RUN`。
-- 远端 CI 已执行。GitHub Actions 上 M0（ubuntu、macos）与 M1–M3（ubuntu）全部通过；Windows 分支作为可见的兼容性积压运行，尚未纳入门禁。框架 API 和发布门禁仍待验证。
+- 远端 CI 已执行。GitHub Actions 上 M0（ubuntu、macos、windows）与 M1–M3（ubuntu）全部通过；三个系统均为强制门禁。框架 API 和发布门禁仍待验证。
 
 ## M0 验证
 
@@ -250,7 +250,8 @@ M3 核查期间定位并修复的缺陷：
 
 - `main` 首次推送后按 push 触发四个工作流。M0（ubuntu、macos）与 M1–M3（ubuntu）通过。M3 覆盖 Playwright 对 Vue/TS 源码的覆盖率采集、Go `-race`、staticcheck、govulncheck 和完整示例端到端；M0 覆盖契约检查、测试回归与脚手架验证。
 - 首轮失败定位出两处真实环境缺陷，均已修复：M0 未构建 `ocf check` 依赖的本地 Go 分析器；Chromium 把临时 profile 放在深层工作区路径下，Unix socket 路径超过系统上限而中止。第二轮补上隔离工作区所需的 Go 模块缓存，并把测试的临时目录改为跨平台的 `tmpdir()`。
-- Windows 分支当前失败 89 项，集中在路径分隔符、符号链接语义、`.cmd` 兼容和覆盖率工具的跨平台假设。该分支以 `continue-on-error` 运行且保持红色可见，不阻断 ubuntu 与 macOS 门禁；修复需单独排期。
+- Windows 兼容性已修复并恢复为强制门禁。根因是 Git 检出把 LF 转成 CRLF，破坏了 pilot 的精确替换锚点、Git 相关覆盖率测试和行结束符假设；`.gitattributes` 统一为 LF 后失败从 44 项降到 14 项。其余问题分别修在 `pilot-runner` 的 `realpathSync` 相对路径、`analyze-view` 的 TypeScript 路径分隔符、`changed-coverage` 的报告键规范化，以及测试夹具的 `/tmp`、反斜杠路径和 `fake-docker` `.cmd` 垫片。Windows 实机结果：M0 334/334 通过，跳过 0，脚手架 10/10。
+- Windows 的修复过程中曾以 `continue-on-error` 临时隔离，待该分支转绿后已移除；`fail-fast: false` 保留，使任一系统失败都不再取消其他系统。
 - 证据：`gh run list --limit 4` 与 `gh run view <id> --log-failed`。通过轮次的运行 ID 为 M0 `49045210281`、M1 `49045210193`、M2 `49045210205`、M3 `49045210211`（对应提交 `e6e5797`）。
 
 ### 最终本地复验与重放
