@@ -21,6 +21,14 @@ jobs:
           go-version-file: .go-version
           cache: false
       - run: go version
+      - name: Build the local Go analyzer for scanning tests
+        working-directory: go/analyzer
+        env:
+          GOWORK: "off"
+        run: |
+          node -e "require('node:fs').mkdirSync('../../.ocf/bin', { recursive: true })"
+          # -o names a directory so Windows also receives the .exe suffix the CLI expects.
+          go build -mod=readonly -o ../../.ocf/bin ./cmd/orangecode-go-analyzer
       - run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - run: corepack pnpm check:contracts
       - run: corepack pnpm test:m0

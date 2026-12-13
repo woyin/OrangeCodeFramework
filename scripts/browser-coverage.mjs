@@ -2,7 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { request } from 'node:http';
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -251,16 +252,18 @@ async function visitAdmin(page, origin, scenario, entries) {
   await main.getByRole('row').filter({ hasText: 'article.submit' }).filter({ hasText: id.slice(0, 8) }).waitFor();
 }
 
-async function collectRanges(origin, scenario, run, apiOrigin) {
-  // Playwright creates Chromium's temporary profile under os.tmpdir().
+async function collectRanges(origin, scenario, apiOrigin) {
+  // Chromium binds a Unix socket inside its profile directory and aborts when that
+  // path exceeds the OS limit, so the profile must stay outside the deep workspace.
   const executablePath = chromium.executablePath();
   const priorTmp = process.env.TMPDIR;
-  process.env.TMPDIR = run;
+  const profile = await mkdtemp(join(tmpdir(), 'ocf-chromium-'));
+  process.env.TMPDIR = profile;
   let browser;
   try {
     browser = await chromium.launch({
       executablePath: process.env.OCF_BROWSER_EXECUTABLE || executablePath,
-      env: { ...process.env, HOME: run, XDG_CONFIG_HOME: run, XDG_CACHE_HOME: run, XDG_DATA_HOME: run },
+      env: { ...process.env, HOME: profile, XDG_CONFIG_HOME: profile, XDG_CACHE_HOME: profile, XDG_DATA_HOME: profile },
       args: ['--disable-crash-reporter', '--no-pings'],
     });
     const context = await browser.newContext({ serviceWorkers: 'block' });
@@ -307,6 +310,7 @@ async function collectRanges(origin, scenario, run, apiOrigin) {
     } finally {
       if (priorTmp === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = priorTmp;
+      await rm(profile, { recursive: true, force: true });
     }
   }
 }
@@ -390,7 +394,7 @@ export async function collectBrowserCoverage(arm, directory, { apiOrigin } = {})
     preview: { host: '127.0.0.1', port: 0, strictPort: true } });
   try {
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-    const entries = await collectRanges(origin, scenarios[arm], run, apiOrigin);
+    const entries = await collectRanges(origin, scenarios[arm], apiOrigin);
     const report = await makeReport(chunks, entries, origin, dist, join(frontend, 'src'));
     const reportPath = join(run, 'coverage-final.json');
     await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx' });
