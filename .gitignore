@@ -1,4 +1,8 @@
 /OrangeCodeFramework_Agent_Handoff_v0.1.zip
+/OrangeCodeFramework_Agent_Handoff_v0.3.zip
+.pi/
 node_modules/
 .ocf/
 coverage/
+
+/examples/*/frontend/dist/

@@ -8,8 +8,17 @@
   },
   "scripts": {
     "check:contracts": "node scripts/check-contracts.mjs",
-    "test:m0": "node --test scripts/tests/*.test.mjs benchmarks/evaluator/*.test.mjs",
-    "test:m1": "playwright test --config tests/m1/playwright.config.mjs"
+    "test:m0": "node --test \"scripts/tests/!(browser-coverage|nav-reports|pack-cli).test.mjs\" \"benchmarks/evaluator/*.test.mjs\"",
+    "test:scaffold": "node --test \"packages/create-ocf/tests/*.test.mjs\"",
+    "test:browser-coverage": "node --test scripts/tests/browser-coverage.test.mjs scripts/tests/nav-reports.test.mjs",
+    "test:pack-cli": "node --test scripts/tests/pack-cli.test.mjs",
+    "test:m1": "playwright test --config tests/m1/playwright.config.mjs",
+    "bench:prepare": "node scripts/bench.mjs prepare",
+    "bench:qualify": "node scripts/bench.mjs qualify",
+    "bench:pilot": "node scripts/bench.mjs pilot",
+    "bench:run": "node scripts/bench.mjs run",
+    "bench:runtime": "node scripts/bench.mjs runtime",
+    "bench:report": "node scripts/bench.mjs report"
   },
   "devDependencies": {
     "@apidevtools/swagger-parser": "13.1.0",

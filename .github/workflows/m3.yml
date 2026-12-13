@@ -1,0 +1,84 @@
+name: M3 runtime and native tooling checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  runtimes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build the Go analyzer
+        working-directory: go/analyzer
+        run: |
+          mkdir -p ../../.ocf/bin
+          GOWORK=off go build -mod=readonly -o ../../.ocf/bin/orangecode-go-analyzer ./cmd/orangecode-go-analyzer
+      - run: corepack pnpm check:contracts
+      - name: Cache the CMS modules before offline analysis
+        working-directory: benchmarks/apps/arm-e/backend
+        env:
+          GOWORK: "off"
+        run: go mod download
+      - run: corepack pnpm test:m0
+      - name: Verify scaffolding from the checkout
+        run: corepack pnpm test:scaffold
+      - name: Cache analyzer modules for offline CLI packaging
+        working-directory: go/analyzer
+        env:
+          GOWORK: "off"
+        run: go mod download
+      - name: Cache the packed CLI's npm dependencies
+        run: |
+          mkdir -p .ocf/pack-cli-npm-warmup
+          node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            import core from "./packages/core/package.json" with { type: "json" };
+            writeFileSync(".ocf/pack-cli-npm-warmup/package.json", JSON.stringify({ private: true, dependencies: core.dependencies }));
+          '
+          npm install --prefix .ocf/pack-cli-npm-warmup --package-lock=false --ignore-scripts --no-audit --no-fund
+      - name: Verify CLI packing and offline installation
+        run: corepack pnpm test:pack-cli
+      - name: Install arm B frontend dependencies
+        working-directory: benchmarks/apps/arm-b/frontend
+        run: corepack pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts
+      - name: Install arm E frontend dependencies
+        working-directory: benchmarks/apps/arm-e/frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: corepack pnpm exec playwright install --with-deps chromium
+      - name: Verify CMS source coverage in Chromium for arms B and E
+        env:
+          OCF_TEST_BROWSER_COVERAGE: all
+        run: |
+          mkdir -p .ocf
+          corepack pnpm test:browser-coverage
+      - run: node --test contracts/tests/m3-verification.test.mjs
+      - run: corepack pnpm --filter @orangecode/orangeview typecheck
+      - run: corepack pnpm --filter @orangecode/orangeview coverage
+      - run: corepack pnpm --filter @orangecode/cli typecheck
+      - run: node --test packages/cli/tests/ocf-explain.test.mjs packages/cli/tests/ocf-native.test.mjs packages/cli/tests/ocf-verify.test.mjs
+      - name: Check OrangeServe using the native toolchain
+        working-directory: go/orangeserve
+        env:
+          GOWORK: "off"
+        run: |
+          go vet ./...
+          go test -race -cover ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Test the full-stack example frontend build
+        run: corepack pnpm --filter @orangecode/example-full-view build
+      - name: Test the full-stack example service
+        working-directory: examples/full/backend
+        run: GOWORK=off go test -race ./...
+      - name: Verify the example in Chromium
+        run: corepack pnpm exec playwright test --config examples/full/frontend/tests/playwright.config.ts

@@ -24,3 +24,5 @@ jobs:
       - run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - run: corepack pnpm check:contracts
       - run: corepack pnpm test:m0
+      - name: Verify scaffolding from the checkout
+        run: corepack pnpm test:scaffold
