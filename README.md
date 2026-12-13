@@ -1,12 +1,20 @@
 # OrangeCodeFramework — Agent implementation handoff
 
-**Specification revision:** 0.1.0-draft | 2026-12-10 | status: proposed, not implemented
+**Specification revision:** 0.3.0-draft | **Product target:** v0.1 core | **Date:** 2026-12-09 | **Status:** proposed, not implemented
+
+## v0.3 修订摘要（相比 v0.1 / v0.2）
+
+- **全仓范围与版本口径彻底统一**：明确区分 **规范修订版（`0.3.0-draft`）** 与 **产品实现范围（`v0.1 core`）**；同步清理 `01-architecture.md`、`05-quality-security.md`、`AGENTS.md` 中的残留 Observer 必选条目，统一将无头 UI 组件与 Dev Runtime Observer 归为可选 post-v0.1 扩展。
+- **边界优先清单（`feature.json` v1.1）与自动发现闭环**：在 `03-orangeview.md` 明确 `defineRoute`（`routes.ts`）源码自动发现约定，并厘清 `useQueryOperation` / `useMutationOperation` 作为 TanStack Query 薄封装的单缓存职责；修正 `feature.example.json` 中 `invalidates` 误指路由 ID 的问题并示范精简写法；收紧 `dependencies` 正则；为 `diagnostic.schema.json` 补全必填 `schemaVersion: "1.1"`。
+- **CMS 规格与 OpenAPI 零矛盾冻结**：统一 `POST /auth/login` 防枚举返回 `401 INVALID_CREDENTIALS`（移除登录 403）；严格拒绝非小写/重复 `tags`（400）；冻结 20 个 `Problem.code` 枚举、错误判定优先级与全部列表端点确定性排序；冻结 `AuditEvent.action`（13 项）与 `targetType`（3 项）枚举以支撑 `T16` 跨 Arm 验收；明确 CMS 统一使用 `400`（无 `422`）及单数 `tag` 参数；清理只读接口冗余错误响应。
+- **质量门禁与实验设计闭环**：`05-quality-security.md` 显式拆分 **硬阻断门禁（Hard Blocking Gates）** 与 **统一报告软目标（Reported Advisory Targets）**；`plan.json` 的 `sequential.order` 移除故障注入任务 `T10` 并替换为演进重构任务 `T18`；`run.schema.json` v1.1 移除不适用的 `runtime` 阶段与残留 `E-no-policy-feedback`，补齐 `manifestFilesChanged` / `manifestRepairIterations`；解除 M5/M6 与 `OS-10` 的里程碑倒挂；同步更新 `templates/report.md` 增加 Stage-1 Pilot 与清单摩擦行。
+- **硬性里程碑停机闸门**：`START_HERE.md` 明确要求 Agent 在 M0（及 M2/M4/M5 Pilot/M6/M7）完成后暂停并等待人工批准。
 
 ## 如何使用
 
 1. 将本目录完整解压到新的 Git 仓库根目录（保留目录结构）。
 2. 将 `START_HERE.md` 全文交给 Codex / Claude Code / OpenCode 等开发 Agent；不需要复制其余文件，Agent 按索引读取。
-3. 要求 Agent 逐里程碑实现、测试和提交，不要一次性生成所有模块。用户应审核 M0、M2、M4、M6 的证据与决策。
+3. Agent 将在 **M0、M2、M4、M5（Pilot）、M6、M7** 强制暂停并输出证据；由项目负责人审核后再下达进入下一里程碑的指令。
 4. 最终验收必须包含独立 CMS 对标应用、可复现实验、原始数据与分析报告；不能只交付框架或宣称性能更好。
 
 | 产品 | 定位 |
@@ -22,24 +30,25 @@
 
 | File | Purpose |
 |---|---|
-| `START_HERE.md` | 单一启动 Prompt |
+| `START_HERE.md` | 单一启动 Prompt（含 M0 强制停机闸门） |
 | `AGENTS.md` | 全仓强制工程约定 |
-| `specs/01-architecture.md` | 产品架构、边界、目录及共用核心 |
-| `specs/02-protocols.md` | 语义、IR、图谱、上下文、诊断、CLI/MCP 协议 |
-| `specs/03-orangeview.md` | 前端框架 API 与验收 |
-| `specs/04-orangeserve.md` | Go 框架 API 与验收 |
-| `specs/05-quality-security.md` | 质量门禁、测试、安全、构建/发布 |
-| `specs/06-roadmap.md` | 实施里程碑、交付标准与依赖 |
-| `contracts/feature.schema.json` | 机器可验证的 Feature manifest 初始 JSON Schema |
-| `contracts/feature.example.json` | 示例 manifest |
-| `contracts/diagnostic.schema.json` | 结构化诊断初始 JSON Schema |
-| `benchmark/01-cms-spec.md` | 对标 CMS 的统一需求与验收规则 |
-| `benchmark/cms.openapi.json` | 初始 OpenAPI 3.1 API 契约（M0/M4 冻结前需校验） |
-| `benchmark/02-experiment.md` | 对照组、盲测、开发和维护实验、性能、统计及发布门槛 |
-| `benchmark/tasks.json` | 20 个初始实验任务（实现、缺陷、变更、维护） |
-| `benchmark/run.schema.json` | 每次实验记录格式 |
-| `benchmark/plan.json` | 实验默认参数与候选发布门槛 |
-| `templates/report.md` | 对标最终报告模板 |
+| `specs/01-architecture.md` | 产品架构、v0.1 核心边界、目录及共用核心 |
+| `specs/02-protocols.md` | 边界优先清单、IR、图谱、上下文、诊断、CLI/MCP 协议 |
+| `specs/03-orangeview.md` | 前端框架 API（`defineRoute` / TanStack Query 适配）与验收 |
+| `specs/04-orangeserve.md` | Go 框架 API、可见性规则、OpenAPI 试跑与验收 |
+| `specs/05-quality-security.md` | 硬阻断门禁、软目标、测试、安全与发布 |
+| `specs/06-roadmap.md` | 实施里程碑、停机闸门与交付标准 |
+| `contracts/feature.schema.json` | 机器可验证的 Feature manifest v1.1 JSON Schema |
+| `contracts/feature.example.json` | 前端 (`view`) 边界优先示例 manifest |
+| `contracts/feature.serve.example.json` | Go 后端 (`serve`) 精简示例 manifest |
+| `contracts/diagnostic.schema.json` | 结构化诊断 v1.1 JSON Schema（含显式 `schemaVersion`） |
+| `benchmark/01-cms-spec.md` | 对标 CMS 统一需求、错误优先级、排序与枚举契约 |
+| `benchmark/cms.openapi.json` | 校验后的 OpenAPI 3.1.1 契约（M0 需做生成器试跑） |
+| `benchmark/02-experiment.md` | Stage-1 Pilot、B vs E 主对比、消融、性能、统计及发布门槛 |
+| `benchmark/tasks.json` | 20 个初始实验任务（T01–04 诊断子流，T05–16 主维护集，T17–20 扩展） |
+| `benchmark/run.schema.json` | Agent 实验运行记录 v1.1 Schema（含清单维护摩擦字段） |
+| `benchmark/plan.json` | Pilot 与正式实验默认参数及候选发布门槛 |
+| `templates/report.md` | 对标最终报告模板（含 Pilot 与汇总统计口径） |
 | `templates/adr.md` | 架构决策记录模板 |
 | `SOURCES.md` | 英文技术资料与引用边界 |
 
@@ -55,7 +64,7 @@ corepack pnpm check:contracts
 corepack pnpm test:m0
 ```
 
-当前里程碑、验证结果和待确认事项见 [开发状态](docs/STATUS.md)。
+当前里程碑与验证结果见 [开发状态](docs/STATUS.md)。使用和移除框架的步骤见 [迁移指南](docs/migration.md)。交付前的验证、权限和证据要求见 [发布检查清单](docs/release-checklist.md)。
 
 ## M1 脚手架
 

@@ -1,26 +1,28 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "id": "articles",
   "stack": "view",
   "name": "Article management",
-  "description": "Create and manage editorial drafts",
+  "description": "Create and manage editorial drafts (routes and co-located tests are auto-discovered from routes.ts and tests/)",
   "entrypoint": "index.ts",
   "publicSymbols": [
-    "createArticle"
+    "createArticle",
+    "listArticles"
   ],
   "dependencies": [
     "platform:http",
     "platform:auth"
   ],
-  "routes": [
+  "operations": [
     {
       "id": "articles.list",
-      "path": "/admin/articles",
-      "component": "views/ArticleList.vue",
-      "permission": "articles.read"
-    }
-  ],
-  "operations": [
+      "handler": "operations.ts#listArticles",
+      "httpOperationId": "listArticles",
+      "permission": "articles.read",
+      "effects": [
+        "read"
+      ]
+    },
     {
       "id": "articles.create",
       "handler": "operations.ts#createArticle",
@@ -30,26 +32,17 @@
         "write"
       ],
       "invalidates": [
-        "articles.list"
+        "view:articles.list"
       ]
     }
   ],
   "rules": [
     {
       "id": "ART-001",
-      "description": "New articles are drafts.",
+      "description": "New articles start as draft v1; optimistic lock enforced by backend.",
       "enforcedBy": [
         "backend",
         "database"
-      ]
-    }
-  ],
-  "acceptance": [
-    {
-      "id": "CMS-05",
-      "description": "Create a valid draft",
-      "tests": [
-        "tests/create.spec.ts"
       ]
     }
   ]

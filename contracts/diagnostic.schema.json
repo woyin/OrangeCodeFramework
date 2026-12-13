@@ -1,8 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "OCF diagnostic v1",
+  "title": "OCF diagnostic v1.1",
   "type": "object",
   "properties": {
+    "schemaVersion": {
+      "const": "1.1"
+    },
     "code": {
       "type": "string",
       "pattern": "^(OCF-[A-Z]+|OV|OS)-[A-Z0-9-]+$"
@@ -19,10 +22,20 @@
       "minLength": 1
     },
     "category": {
-      "type": "string"
+      "enum": [
+        "schema",
+        "architecture",
+        "graph",
+        "generation",
+        "test",
+        "security",
+        "runtime",
+        "tooling"
+      ]
     },
     "location": {
       "type": "object",
+      "description": "Required for schema and architecture diagnostics; optional for workspace-level diagnostics.",
       "properties": {
         "path": {
           "type": "string",
@@ -79,11 +92,34 @@
     }
   },
   "required": [
+    "schemaVersion",
     "code",
     "severity",
     "message",
     "category",
     "evidence"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "category": {
+            "enum": [
+              "schema",
+              "architecture"
+            ]
+          }
+        },
+        "required": [
+          "category"
+        ]
+      },
+      "then": {
+        "required": [
+          "location"
+        ]
+      }
+    }
   ],
   "additionalProperties": false
 }

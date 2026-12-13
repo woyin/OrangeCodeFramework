@@ -1,10 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "OCF feature manifest v1",
+  "title": "OCF feature manifest v1.1 (slim boundary-first)",
+  "description": "Declares human/architect-authored feature boundaries and optional overrides. Routes, operations, and test linkages are auto-discovered from source and OpenAPI by default; declare them here only when overriding discovery or adding explicit semantic annotations.",
   "type": "object",
   "properties": {
     "schemaVersion": {
-      "const": "1.0"
+      "const": "1.1"
     },
     "id": {
       "type": "string",
@@ -28,10 +29,11 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "description": "Relative path[#symbol]; resolve and enforce root confinement separately."
+      "description": "Relative file path (required for view, e.g. index.ts; optional for serve where Go packages are directory-scoped)."
     },
     "publicSymbols": {
       "type": "array",
+      "description": "Cross-feature exported symbol allowlist. For Go serve features, cmd/server composition root is exempt so DI wiring remains idiomatic.",
       "items": {
         "type": "string",
         "minLength": 1
@@ -42,12 +44,13 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^(view|serve|platform|shared):[a-z][a-z0-9.-]*$"
+        "pattern": "^(view|serve|platform|shared):[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
       },
       "uniqueItems": true
     },
     "routes": {
       "type": "array",
+      "description": "Optional explicit route overrides (view stack only; forbidden on serve). By default, routes are auto-discovered from exported defineRoute() definitions in routes.ts.",
       "items": {
         "type": "object",
         "properties": {
@@ -80,6 +83,7 @@
     },
     "operations": {
       "type": "array",
+      "description": "Optional operation annotations/overrides when source + OpenAPI discovery needs explicit invalidation or permission metadata.",
       "items": {
         "type": "object",
         "properties": {
@@ -91,7 +95,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
-            "description": "Relative path[#symbol]; resolve and enforce root confinement separately."
+            "description": "Relative path[#symbol] for view (e.g. operations.ts#createArticle) or exported Go symbol/file#symbol for serve (e.g. service.go#Create)."
           },
           "httpOperationId": {
             "type": "string",
@@ -102,22 +106,36 @@
             "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
           },
           "effects": {
-            "type": "array",
-            "items": {
-              "enum": [
-                "read",
-                "write",
-                "external",
-                "none"
-              ]
-            },
-            "uniqueItems": true
+            "description": "Either ['none'] alone, or one or more of read/write/external.",
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "const": "none"
+                },
+                "minItems": 1,
+                "maxItems": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "external"
+                  ]
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            ]
           },
           "invalidates": {
             "type": "array",
+            "description": "Operation IDs (never route IDs) invalidated on success; use local '<feature>.<op>' or stack-qualified 'view:<feature>.<op>'.",
             "items": {
               "type": "string",
-              "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
+              "pattern": "^(?:(?:view|serve):)?[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
             },
             "uniqueItems": true
           }
@@ -132,6 +150,7 @@
     },
     "rules": {
       "type": "array",
+      "description": "Optional high-level domain invariants for agent context (traceability only, not executable proof).",
       "items": {
         "type": "object",
         "properties": {
@@ -166,6 +185,7 @@
     },
     "acceptance": {
       "type": "array",
+      "description": "Optional explicit acceptance-to-test mapping; analyzer also discovers co-located feature tests automatically.",
       "items": {
         "type": "object",
         "properties": {
@@ -183,7 +203,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 512,
-              "description": "Relative path[#symbol]; resolve and enforce root confinement separately."
+              "description": "Relative test file path[#TestSymbol]; resolve and enforce root confinement separately."
             },
             "minItems": 1,
             "uniqueItems": true
@@ -204,11 +224,45 @@
     "stack",
     "name",
     "description",
-    "entrypoint",
-    "dependencies",
-    "operations",
-    "rules",
-    "acceptance"
+    "dependencies"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "stack": {
+            "const": "view"
+          }
+        },
+        "required": [
+          "stack"
+        ]
+      },
+      "then": {
+        "required": [
+          "entrypoint"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "stack": {
+            "const": "serve"
+          }
+        },
+        "required": [
+          "stack"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "routes"
+          ]
+        }
+      }
+    }
   ],
   "additionalProperties": false
 }

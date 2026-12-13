@@ -1,10 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "OCF benchmark run record v1",
+  "title": "OCF agent benchmark run record v1.1",
+  "description": "Records a single agent development, maintenance, sequential, pilot, or ablation run. Production runtime load benchmarks use separate load-generator result records, not this schema.",
   "type": "object",
   "properties": {
     "schemaVersion": {
-      "const": "1.0"
+      "const": "1.1"
     },
     "experimentId": {
       "type": "string",
@@ -22,8 +23,7 @@
         "D",
         "E",
         "F",
-        "E-no-context",
-        "E-no-policy-feedback"
+        "E-no-context"
       ]
     },
     "phase": {
@@ -32,8 +32,7 @@
         "greenfield",
         "maintenance",
         "sequential",
-        "ablation",
-        "runtime"
+        "ablation"
       ]
     },
     "taskId": {
@@ -238,6 +237,22 @@
       ],
       "minimum": 0
     },
+    "manifestFilesChanged": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "Count of feature.json / OCF manifest files edited during the run (null if N/A for non-OCF arm)."
+    },
+    "manifestRepairIterations": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "Repair iterations spent fixing manifest, schema, or codegen sync errors (null if N/A)."
+    },
     "contextBytes": {
       "type": [
         "integer",
@@ -330,6 +345,8 @@
     "usage",
     "toolCalls",
     "repairIterations",
+    "manifestFilesChanged",
+    "manifestRepairIterations",
     "contextBytes",
     "authoredFilesChanged",
     "generatedFilesChanged",

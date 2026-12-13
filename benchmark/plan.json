@@ -1,20 +1,46 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "status": "PROPOSED_NOT_RUN",
   "primaryControl": "B",
   "primaryTreatment": "E",
   "mandatoryQualificationArms": [
     "B",
-    "C",
-    "D",
     "E"
   ],
-  "secondaryArms": [
+  "optionalFactorialArms": [
+    "C",
+    "D"
+  ],
+  "optionalSecondaryArms": [
     "A",
     "F"
   ],
-  "randomizationSeed": 20261210,
+  "randomizationSeed": 20261209,
+  "pilot": {
+    "description": "Low-cost Stage-1 gate before full benchmark commitment: validate harness, context utility, and manifest maintenance overhead.",
+    "arms": [
+      "B",
+      "E",
+      "E-no-context"
+    ],
+    "taskIds": [
+      "T06",
+      "T08",
+      "T15"
+    ],
+    "repetitionsPerArmTask": 2,
+    "wallSeconds": 1800,
+    "tokenCeiling": 100000,
+    "toolCallCeiling": 100
+  },
   "greenfield": {
+    "diagnosticSubflows": [
+      "T01",
+      "T02",
+      "T03",
+      "T04"
+    ],
+    "scoredFullBuild": true,
     "repetitionsPerPrimaryArm": 3,
     "wallSeconds": 7200,
     "tokenCeiling": 500000,
@@ -38,9 +64,24 @@
     "repetitionsPerPrimaryArmTask": 3,
     "wallSeconds": 1800,
     "tokenCeiling": 100000,
-    "toolCallCeiling": 100
+    "toolCallCeiling": 100,
+    "statisticalUnit": "pooled_across_tasks_clustered_bootstrap"
+  },
+  "contextAblation": {
+    "arms": [
+      "E",
+      "E-no-context"
+    ],
+    "taskIds": [
+      "T06",
+      "T08",
+      "T13",
+      "T15"
+    ],
+    "repetitionsPerConditionTask": 3
   },
   "factorial": {
+    "enabledByDefault": false,
     "arms": [
       "B",
       "C",
@@ -57,27 +98,19 @@
     ],
     "repetitionsPerArmTask": 3
   },
-  "contextAblation": {
-    "taskIds": [
-      "T06",
-      "T08",
-      "T13",
-      "T15"
-    ],
-    "repetitionsPerConditionTask": 3
-  },
   "sequential": {
     "minimumChanges": 8,
     "order": [
       "T05",
       "T07",
       "T08",
-      "T10",
       "T11",
       "T12",
       "T15",
-      "T16"
-    ]
+      "T16",
+      "T18"
+    ],
+    "notes": "Contains only additive/evolution/refactoring tasks (no fault-injection bug-fix tasks like T10); intentionally exercises cumulative schema and cross-feature drift."
   },
   "runtime": {
     "ratesPerSecond": [
@@ -96,7 +129,11 @@
     "seedCategories": 100
   },
   "targets": {
-    "maintenanceSuccessNoninferiorityMarginPP": -5,
+    "primaryContinuousEndpoints": [
+      "medianActualTokenOrCostReductionPct",
+      "medianWallTimeReductionPct"
+    ],
+    "pooledMaintenanceSuccessNoninferiorityMarginPP": -5,
     "aspirationalSuccessGainPP": 10,
     "medianActualTokenOrCostReductionPct": 25,
     "medianWallTimeReductionPct": 20,
@@ -109,5 +146,5 @@
     "confidenceLevel": 0.95
   },
   "approvalRequired": true,
-  "notes": "Freeze actual model/provider, snapshots, evaluator, task variants, limits, allowed resources and analysis before scored runs. No paid runs without owner approval."
+  "notes": "Stage-1 Pilot (B vs E vs E-no-context on T06/T08/T15) gates full-scale spend. Pooled clustered bootstrap across the 12 maintenance tasks (36 paired runs/arm) evaluates pass-rate non-inferiority; do not interpret per-task n=3 binary rates as powered. Freeze actual model/provider, snapshots, evaluator, task variants, limits, allowed resources and analysis before scored runs. No paid runs without owner approval."
 }

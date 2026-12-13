@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.1",
+  "id": "articles",
+  "stack": "serve",
+  "name": "Article service",
+  "description": "Editorial draft lifecycle, optimistic locking, and workflow transitions",
+  "publicSymbols": [
+    "Article",
+    "ArticleReader"
+  ],
+  "dependencies": [
+    "platform:db",
+    "platform:auth",
+    "platform:clock",
+    "serve:categories"
+  ],
+  "rules": [
+    {
+      "id": "ART-001",
+      "description": "New articles start as draft v1; optimistic lock requires matching If-Match version.",
+      "enforcedBy": [
+        "backend",
+        "database"
+      ]
+    }
+  ]
+}
