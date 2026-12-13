@@ -1,6 +1,6 @@
 # 开发状态
 
-已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本地 M0 回归 334/334、浏览器覆盖率回归 11/11，B/E CMS 公开资格检查各 71/71。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。P1 复核完成 11 次，其余 7 次因当时会话预算上限未启动。当前真实试点仍缺经授权的宿主 provider，未注入时 `pilot-live` 失败关闭，CLI 退出 3。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收、远端 Linux CI 和发布仍待完成。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
+已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本地 M0 回归 334/334、浏览器覆盖率回归 11/11，B/E CMS 公开资格检查各 71/71。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。P1 复核完成 11 次，其余 7 次因当时会话预算上限未启动。当前真实试点仍缺经授权的宿主 provider，未注入时 `pilot-live` 失败关闭，CLI 退出 3。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu 上通过，Windows 兼容性仍为积压项。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
 
 ## M0 交付
 
@@ -11,7 +11,7 @@
 
 - M3 已完成 OrangeView 与 OrangeServe 公共运行时、开发/生产构建命令以及 `ocf verify --full --json` 全链路验证（本地 17/17 项检查退出 0）。
 - 正式实验前仍需确认预算上限、模型访问和独立评审者。评分、性能对标和独立 CMS 验收状态均为 `NOT_RUN`。
-- CI 工作流已添加。远端 CI 尚未执行。后续框架 API 和发布门禁尚待验证。
+- 远端 CI 已执行。GitHub Actions 上 M0（ubuntu、macos）与 M1–M3（ubuntu）全部通过；Windows 分支作为可见的兼容性积压运行，尚未纳入门禁。框架 API 和发布门禁仍待验证。
 
 ## M0 验证
 
@@ -39,14 +39,14 @@
 - 生成的 Vue 项目冻结安装、API 生成检查和两种模式的生产构建均退出 0。14 项 Vue 测试通过。文章组件和数据适配器共覆盖 28/28 条语句、31/31 个分支、6/6 个函数和 25/25 行。应用入口和 Vite 配置另由浏览器集成覆盖。
 - 生成的 Go 模块在 `GOWORK=off` 下通过 `go build ./...`、`go vet ./...` 和 `go test -race ./...`。Staticcheck 0.8.2 和 govulncheck 1.10.0 均退出 0。后者当次未报告漏洞。结合单测和进程覆盖数据，手写 Go 覆盖 63/66 条语句。生成的 DTO 和 sqlc 文件排除在覆盖率统计外。Go 原生覆盖率按语句计算。重复生成的输出一致。
 - `corepack pnpm test:m1` 退出 0。Chromium 中通过独立 Vue、独立 Go 和全栈 3 项。完整链路用 PostgreSQL 17.12，直接修改数据库后刷新网页即可看到更新。实际 HTTP 响应通过共享 OpenAPI 结构校验。复现和覆盖证据目录见 [M1 集成说明](../tests/m1/README.md)。
-- 单独的变更语句覆盖率未计算。远端 CI 和发布环境仍待验证。
+- 单独的变更语句覆盖率未计算。远端 M1 工作流已在 ubuntu 上通过；发布环境仍待验证。
 
 ## M2 证据
 
 - 实现了 `scan`、`inspect`、`context`、`graph`、`impact`、`check` 和 `generate`。契约和运行命令见 [共享协议](../specs/02-protocols.md)与 [CLI 指南](../packages/cli/README.md)。
 - 同一全栈样例的 Vue 和 Go 特性链接到 `listArticles`。JSON 图谱和有来源的上下文包通过 Schema。测试覆盖跨目录确定性、改动和删除、未知引用、依赖方向、公开入口及循环。
 - Git 历史图谱只读取有限大小的普通文件。测试证明前端源码在目标提交删除后，仍能从基准图谱找到受影响测试。历史不可用和未索引变更会提示完整验证。
-- `generate --check` 能检查版本漂移。生成器拒绝覆盖没有所有权标记的文件，并测试了重复生成的一致性。Go 生成支持 Linux 和 macOS 路径。Linux 的完整远端 CI 仍无运行证据。
+- `generate --check` 能检查版本漂移。生成器拒绝覆盖没有所有权标记的文件，并测试了重复生成的一致性。Go 生成支持 Linux 和 macOS 路径。远端 M2 工作流已在 ubuntu 上通过。
 - Go 分析器通过 `go test -race -cover ./...` 和 `go vet ./...`。库和命令包分别覆盖 96.4% 和 95.7% 的 Go 语句。Staticcheck 和 govulncheck 均退出 0。
 - 严格 TypeScript 检查和 Node 专项测试通过。CLI 与脚手架的合计分支覆盖率达到 86.09%。Node 报告按行、分支和函数统计。差异覆盖率尚未测量。
 - 因 Go 处理 build tags 与 TypeScript 动态导入均存在静态分析边界，未知依赖保留为图谱证据，触发保守回退。并发输入改动可标记图谱过时，相关实时竞争未单独做集成测试。
@@ -75,7 +75,7 @@ M3 核查期间定位并修复的缺陷：
 - `packages/core/src/verify.ts`：为 `serve.staticcheck` 与 `serve.dependencies` 单独解除 `GOFLAGS=-mod=readonly` 与 `GOPROXY=off`，修复 Go 1.27 版本化 `go run pkg@version` 的 deprecation 查询失败；应用编译与单测/集成保持 `GOPROXY=off` 与 `-mod=readonly`。
 
 剩余风险与限制：
-- 验证仅在 macOS arm64 本机完成，`.github/workflows/m3.yml` 尚未在远端 Linux CI 执行。
+- 本地验证在 macOS arm64 完成；`.github/workflows/m3.yml` 随后在远端 ubuntu 通过（Chromium、Go race、staticcheck、govulncheck 与示例端到端）。
 - 变更行差异覆盖率尚未单独计算。
 
 ### 当前工作区全栈复验
@@ -244,7 +244,14 @@ M3 核查期间定位并修复的缺陷：
 | 构建与示例覆盖率 | 构建报告映射 B/E、完整示例及模板的构建配置和 E 的路由模块，见 `.ocf/changed-cov-build-jc3bxW/evidence.json`。完整示例以 Playwright Chromium 对接 OrangeServe，View 模板以 Vitest 采集。两份范围清单均未发现缺少计数器的运行时文件，模板文章重导出入口单列为模块链接且无映射计数器。见 `.ocf/example-coverage-9mz5BV/{full-scope,template-scope}.json`。 |
 | 变更行覆盖率 | 合并 11 份报告，正序与逆序结果一致，均退出 2，状态为 `not_measured`。已映射变更可执行行 11,232/13,578（82.72%），低于 95% 目标。`packages/orangeview/src/index.ts` 是运行时重导出入口，12 行变更因 `empty_statement_map` 未测。完整示例的 `src/generated/api.ts` 和 Core 的 `src/protocol.ts` 单列为纯类型模块。历史实测的输入和分母不同，继续保留。见 `.ocf/sol-gates-1uhIEbTO/{forward,reverse}.{log,exit}`。 |
 
-本轮验收证据限于本地回归、B/E 合成数据和覆盖率采集。真实模型调用、任务内容与合格源码外发、费用支出均须专项授权，并由宿主提供可信传输与内存凭据。正式实验、远端 CI、推送和发布仍需各自的验收或授权。
+本轮验收证据限于本地回归、B/E 合成数据和覆盖率采集。真实模型调用、任务内容与合格源码外发、费用支出均须专项授权，并由宿主提供可信传输与内存凭据。正式实验与发布仍需各自的验收或授权。
+
+## 远端 CI（GitHub Actions，woyin/OrangeCodeFramework）
+
+- `main` 首次推送后按 push 触发四个工作流。M0（ubuntu、macos）与 M1–M3（ubuntu）通过。M3 覆盖 Playwright 对 Vue/TS 源码的覆盖率采集、Go `-race`、staticcheck、govulncheck 和完整示例端到端；M0 覆盖契约检查、测试回归与脚手架验证。
+- 首轮失败定位出两处真实环境缺陷，均已修复：M0 未构建 `ocf check` 依赖的本地 Go 分析器；Chromium 把临时 profile 放在深层工作区路径下，Unix socket 路径超过系统上限而中止。第二轮补上隔离工作区所需的 Go 模块缓存，并把测试的临时目录改为跨平台的 `tmpdir()`。
+- Windows 分支当前失败 89 项，集中在路径分隔符、符号链接语义、`.cmd` 兼容和覆盖率工具的跨平台假设。该分支以 `continue-on-error` 运行且保持红色可见，不阻断 ubuntu 与 macOS 门禁；修复需单独排期。
+- 证据：`gh run list --limit 4` 与 `gh run view <id> --log-failed`。通过轮次的运行 ID 为 M0 `49045210281`、M1 `49045210193`、M2 `49045210205`、M3 `49045210211`（对应提交 `e6e5797`）。
 
 ### 最终本地复验与重放
 
