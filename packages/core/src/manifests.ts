@@ -22,18 +22,18 @@ export interface FeatureOperation {
 
 /** Feature manifest properties checked against the shared JSON Schema. */
 export interface FeatureManifest {
-  schemaVersion: '1.0';
+  schemaVersion: '1.1';
   id: string;
   stack: 'view' | 'serve';
   name: string;
   description: string;
-  entrypoint: string;
+  entrypoint?: string;
   publicSymbols?: string[];
   dependencies: string[];
   routes?: FeatureRoute[];
-  operations: FeatureOperation[];
-  rules: Array<{ id: string; description: string; enforcedBy: Array<'frontend' | 'backend' | 'database'> }>;
-  acceptance: Array<{ id: string; description: string; tests: string[] }>;
+  operations?: FeatureOperation[];
+  rules?: Array<{ id: string; description: string; enforcedBy: Array<'frontend' | 'backend' | 'database'> }>;
+  acceptance?: Array<{ id: string; description: string; tests: string[] }>;
 }
 
 export interface DiscoveredFeature extends FeatureSummary {
@@ -52,7 +52,7 @@ const ignoredDirectories = new Set(['.git', '.ocf', 'node_modules', 'dist', 'cov
 const schemaURL = new URL('../../../contracts/feature.schema.json', import.meta.url);
 
 function manifestDiagnostic(code: string, message: string, location: Source, evidence: string[] = []): Diagnostic {
-  return { code: `OCF-SCHEMA-${code}`, severity: 'error', message, category: 'schema', location, evidence };
+  return { schemaVersion: '1.1', code: `OCF-SCHEMA-${code}`, severity: 'error', message, category: 'schema', location, evidence };
 }
 
 function sortText(left: string, right: string): number {
@@ -79,10 +79,10 @@ function manifestPaths(root: string, directory: string): string[] {
 function validatePaths(root: string, feature: DiscoveredFeature, diagnostics: Diagnostic[]): void {
   const { manifest, source } = feature;
   const references = [
-    manifest.entrypoint,
+    ...(manifest.entrypoint ? [manifest.entrypoint] : []),
     ...(manifest.routes ?? []).map(({ component }) => component),
-    ...manifest.operations.map(({ handler }) => handler),
-    ...manifest.acceptance.flatMap(({ tests }) => tests),
+    ...(manifest.operations ?? []).map(({ handler }) => handler),
+    ...(manifest.acceptance ?? []).flatMap(({ tests }) => tests),
   ];
   for (const reference of new Set(references)) {
     try {
@@ -143,9 +143,9 @@ function identities(feature: DiscoveredFeature): Identity[] {
     scoped(stack, 'feature', id),
     ...routes.map(({ id }) => scoped(stack, 'route ID', id)),
     ...routes.map(({ path }) => scoped(stack, 'route path', path)),
-    ...manifest.operations.map(({ id }) => scoped(stack, 'operation', id)),
-    ...manifest.rules.map(({ id }) => scoped(feature.source.path, 'rule', id)),
-    ...manifest.acceptance.map(({ id }) => scoped(feature.source.path, 'acceptance', id)),
+    ...(manifest.operations ?? []).map(({ id }) => scoped(stack, 'operation', id)),
+    ...(manifest.rules ?? []).map(({ id }) => scoped(feature.source.path, 'rule', id)),
+    ...(manifest.acceptance ?? []).map(({ id }) => scoped(feature.source.path, 'acceptance', id)),
   ];
 }
 

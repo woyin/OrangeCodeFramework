@@ -14,5 +14,9 @@
   },
   "devDependencies": {
     "@types/node": "24.10.13"
+  },
+  "exports": {
+    "./generate": "./src/generate.ts",
+    "./manifests": "./src/manifests.ts"
   }
 }

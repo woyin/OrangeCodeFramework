@@ -11,7 +11,7 @@ function manifestPath(feature: DiscoveredFeature, reference: string): string {
 }
 
 function diagnostic(code: string, message: string, source: Source): Diagnostic {
-  return { code, message, location: source, severity: 'error', category: 'graph', evidence: [] };
+  return { schemaVersion: '1.1', code, message, location: source, severity: 'error', category: 'graph', evidence: [] };
 }
 
 /** Links validated declarations and static analysis into a reproducible workspace graph. */
@@ -114,13 +114,16 @@ export function linkGraph(
 
   for (const feature of features) {
     const manifest = feature.manifest;
-    if (validReference(feature, manifest.entrypoint)) {
-      const [path = '', entrySymbol] = manifest.entrypoint.split('#', 2);
-      const entrypoint = nodes.get(fileReference(feature, path, 'file'));
+    const entryRef = manifest.entrypoint;
+    const [entryPath = '', entrySymbol] = entryRef ? entryRef.split('#', 2) : [];
+    if (entryRef && validReference(feature, entryRef)) {
+      const entrypoint = nodes.get(fileReference(feature, entryPath, 'file'));
       if (entrypoint) entrypoint.metadata = { ...entrypoint.metadata, entrypoint: true };
+    }
+    if (!entryRef || validReference(feature, entryRef)) {
       for (const symbol of new Set([...(manifest.publicSymbols ?? []), ...(entrySymbol ? [entrySymbol] : [])])) {
-        const direct = `symbol:${manifestPath(feature, path)}#${symbol}`;
-        const declared = nodes.get(direct) ?? [...nodes.values()].find((node) =>
+        const direct = entryPath ? `symbol:${manifestPath(feature, entryPath)}#${symbol}` : undefined;
+        const declared = (direct ? nodes.get(direct) : undefined) ?? [...nodes.values()].find((node) =>
           feature.stack === 'serve' && node.kind === 'symbol' && node.featureId === feature.id && node.source?.symbol === symbol);
         if (declared) declared.metadata = { ...declared.metadata, public: true };
         else diagnostics.push(diagnostic('OCF-GRAPH-MISSING-SYMBOL', `Unresolved public symbol ${symbol}`, feature.source));
@@ -133,7 +136,7 @@ export function linkGraph(
       if (component) addEdge(id, component, 'renders', feature.source, 'Declared route component');
       permission(feature, id, route.permission);
     }
-    for (const operation of manifest.operations) {
+    for (const operation of manifest.operations ?? []) {
       const id = owned(feature, 'operation', `operation:${feature.id}#${operation.id}`, operation.id);
       const handler = referencedNode(feature, operation.handler, 'file', 'operation handler');
       if (handler) addEdge(id, handler, 'implements', feature.source, 'Declared operation handler');
@@ -146,12 +149,12 @@ export function linkGraph(
         diagnostics.push(diagnostic('OCF-GRAPH-MISSING-API', `Unresolved OpenAPI operation ${operation.httpOperationId}`, feature.source));
       }
     }
-    for (const rule of manifest.rules) {
+    for (const rule of manifest.rules ?? []) {
       owned(feature, 'rule', `rule:${feature.id}#${rule.id}`, rule.id, feature.source, {
         description: rule.description, enforcedBy: rule.enforcedBy,
       });
     }
-    for (const acceptance of manifest.acceptance) {
+    for (const acceptance of manifest.acceptance ?? []) {
       const id = owned(feature, 'acceptance', `acceptance:${feature.id}#${acceptance.id}`, acceptance.id, feature.source, { description: acceptance.description });
       for (const ref of acceptance.tests) {
         const test = referencedNode(feature, ref, 'test', 'acceptance test');
@@ -163,7 +166,7 @@ export function linkGraph(
   const invalidationTargets = new Map<string, string[]>();
   for (const node of nodes.values()) {
     if (node.featureId) addEdge(node.featureId, node.id, 'owns', node.source ?? { path: contractPath }, 'Feature source ownership');
-    if (node.kind === 'route' || node.kind === 'operation') {
+    if (node.kind === 'operation') {
       const key = `${node.stack}:${node.label}`;
       const targets = invalidationTargets.get(key) ?? [];
       targets.push(node.id);
@@ -172,10 +175,11 @@ export function linkGraph(
   }
 
   for (const feature of features) {
-    for (const operation of feature.manifest.operations) {
+    for (const operation of feature.manifest.operations ?? []) {
       const id = `operation:${feature.id}#${operation.id}`;
       for (const target of operation.invalidates ?? []) {
-        const matches = invalidationTargets.get(`${feature.stack}:${target}`) ?? [];
+        const qualified = /^(?:view|serve):/.test(target) ? target : `${feature.stack}:${target}`;
+        const matches = invalidationTargets.get(qualified) ?? [];
         const [resolved] = matches;
         if (matches.length === 1 && resolved) {
           addEdge(id, resolved, 'invalidates', feature.source, 'Declared operation invalidation');

@@ -10,7 +10,7 @@ const config = { frontend: 'frontend', backend: 'backend', openapi: 'api/openapi
 const view = 'frontend/src/features/articles';
 const serve = 'backend/internal/features/articles';
 const manifest = {
-  schemaVersion: '1.0',
+  schemaVersion: '1.1',
   stack: 'view',
   id: 'articles',
   name: 'Articles',
@@ -46,7 +46,8 @@ function feature(root: string, directory: string, data: Record<string, unknown> 
 test('finds qualified, stack-local manifests with deterministic logical provenance', (t) => {
   const root = workspace(t);
   feature(root, view);
-  feature(root, serve, { ...manifest, stack: 'serve', routes: [] });
+  const { routes: _routes, ...serveManifest } = manifest;
+  feature(root, serve, { ...serveManifest, stack: 'serve' });
   write(root, 'frontend/node_modules/package/feature.json', 'ignored');
   write(root, 'frontend/.ocf/feature.json', 'ignored');
   const report = discoverManifests(root, config);
@@ -55,7 +56,7 @@ test('finds qualified, stack-local manifests with deterministic logical provenan
     { id: 'serve:articles', stack: 'serve', source: { path: `${serve}/feature.json` } },
     { id: 'view:articles', stack: 'view', source: { path: `${view}/feature.json` } },
   ]);
-  assert.equal(report.features[1]?.manifest.operations[0]?.handler, 'index.ts#list');
+  assert.equal(report.features[1]?.manifest.operations?.[0]?.handler, 'index.ts#list');
 });
 
 test('reports duplicate JSON keys and invalid, unknown or mismatched manifest fields', (t) => {
@@ -63,7 +64,8 @@ test('reports duplicate JSON keys and invalid, unknown or mismatched manifest fi
   const paths = ['wrong-key', 'future', 'wrong-stack', 'duplicate', 'malformed'];
   feature(root, `frontend/${paths[0]}`, { ...manifest, script: 'untrusted' });
   feature(root, `frontend/${paths[1]}`, { ...manifest, schemaVersion: '2.0' });
-  feature(root, `frontend/${paths[2]}`, { ...manifest, stack: 'serve' });
+  const { routes: _routes, ...serveManifest } = manifest;
+  feature(root, `frontend/${paths[2]}`, { ...serveManifest, stack: 'serve' });
   write(root, `frontend/${paths[3]}/feature.json`, '{"id":"first","\\u0069d":"second"}');
   write(root, `frontend/${paths[4]}/feature.json`, '{');
 

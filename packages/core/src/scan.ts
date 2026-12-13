@@ -18,7 +18,7 @@ const binary = fileURLToPath(new URL(
 ));
 
 function graphDiagnostic(code: string, message: string, path: string): Diagnostic {
-  return { code: `OCF-GRAPH-${code}`, message, severity: 'error', category: 'graph', evidence: [], location: { path } };
+  return { schemaVersion: '1.1', code: `OCF-GRAPH-${code}`, message, severity: 'error', category: 'graph', evidence: [], location: { path } };
 }
 
 function emptyAnalysis(diagnostics: Diagnostic[] = []): Analysis {

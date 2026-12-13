@@ -26,7 +26,7 @@ function portablePath(root: string, file: string) {
 }
 
 function report(code: string, message: string, location: Source): Diagnostic {
-  return { code: `OCF-GRAPH-TS-${code}`, severity: 'warning', message, category: 'view-index', location,
+  return { schemaVersion: '1.1', code: `OCF-GRAPH-TS-${code}`, severity: 'warning', message, category: 'graph', location,
     evidence: [message] };
 }
 
@@ -268,6 +268,85 @@ function isStaticCallable(implementation: ts.Declaration | undefined) {
   return ts.isArrowFunction(implementation.initializer) || ts.isFunctionExpression(implementation.initializer);
 }
 
+const definitionPackage = '@orangecode/orangeview';
+
+interface DefinitionBindings {
+  readonly routes: Set<string>;
+  readonly operations: Set<string>;
+  readonly namespaces: Set<string>;
+}
+
+/** Collects the local names that the framework package exports for static definition discovery. */
+function definitionBindings(source: ts.SourceFile): DefinitionBindings {
+  const bindings = { routes: new Set<string>(), operations: new Set<string>(), namespaces: new Set<string>() };
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteralLike(statement.moduleSpecifier)) continue;
+    if (statement.moduleSpecifier.text !== definitionPackage) continue;
+    const named = statement.importClause?.namedBindings;
+    if (named && ts.isNamedImports(named)) {
+      for (const element of named.elements) {
+        const imported = (element.propertyName ?? element.name).text;
+        if (imported === 'defineRoute') bindings.routes.add(element.name.text);
+        if (imported === 'defineOperation') bindings.operations.add(element.name.text);
+      }
+    } else if (named && ts.isNamespaceImport(named)) {
+      bindings.namespaces.add(named.name.text);
+    }
+  }
+  return bindings;
+}
+
+function definitionKind(call: ts.CallExpression, bindings: DefinitionBindings): 'route' | 'operation' | undefined {
+  const callee = call.expression;
+  if (ts.isIdentifier(callee)) {
+    if (bindings.routes.has(callee.text)) return 'route';
+    return bindings.operations.has(callee.text) ? 'operation' : undefined;
+  }
+  if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.expression)) return undefined;
+  if (!bindings.namespaces.has(callee.expression.text)) return undefined;
+  if (callee.name.text === 'defineRoute') return 'route';
+  return callee.name.text === 'defineOperation' ? 'operation' : undefined;
+}
+
+function staticProperty(object: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined {
+  for (const entry of object.properties) {
+    if (ts.isPropertyAssignment(entry) && ts.isIdentifier(entry.name) && entry.name.text === name) {
+      return entry.initializer;
+    }
+  }
+  return undefined;
+}
+
+function staticString(value: ts.Expression | undefined): string | undefined {
+  return value && ts.isStringLiteralLike(value) ? value.text : undefined;
+}
+
+function staticStrings(value: ts.Expression | undefined): string[] | undefined {
+  if (!value || !ts.isArrayLiteralExpression(value)) return undefined;
+  const items: string[] = [];
+  for (const element of value.elements) {
+    const text = staticString(element);
+    if (text === undefined) return undefined;
+    items.push(text);
+  }
+  return items;
+}
+
+function returnedExpression(body: ts.Block): ts.Expression | undefined {
+  const [statement, ...rest] = body.statements;
+  return !rest.length && statement && ts.isReturnStatement(statement) ? statement.expression : undefined;
+}
+
+/** Returns the module specifier of a lazy `() => import('./View.vue')` component. */
+function lazyImport(value: ts.Expression | undefined): string | undefined {
+  if (!value) return undefined;
+  const body = ts.isArrowFunction(value) || ts.isFunctionExpression(value) ? value.body : undefined;
+  const expression = body && ts.isBlock(body) ? returnedExpression(body) : body;
+  if (!expression || !ts.isCallExpression(expression)) return undefined;
+  if (expression.expression.kind !== ts.SyntaxKind.ImportKeyword || expression.arguments.length !== 1) return undefined;
+  return staticString(expression.arguments[0]);
+}
+
 function templateNames(node: NonNullable<NonNullable<SFCDescriptor['template']>['ast']>) {
   const names: Array<{ tag: string; offset: number }> = [];
   function visit(entry: typeof node.children[number] | typeof node) {
@@ -294,7 +373,132 @@ interface IndexContext {
   inputs: Map<string, ViewFile>;
   resolveImport: ReturnType<typeof compiler>['resolveImport'];
   aliases: ts.CompilerOptions['paths'];
+  invalidations: PendingInvalidation[];
   unknown(from: string, kind: GraphEdge['kind'], source: Source, reason: string): void;
+}
+
+interface DefinitionSite {
+  file: ViewFile;
+  sourceFile: ts.SourceFile;
+  name: string;
+  call: ts.CallExpression;
+  argument: ts.ObjectLiteralExpression;
+}
+
+interface PendingInvalidation {
+  readonly from: string;
+  readonly targets: readonly string[];
+  readonly source: Source;
+}
+
+function routeDefinitions(site: DefinitionSite, context: IndexContext) {
+  const { file, sourceFile, name, call, argument } = site;
+  const { nodes, edges } = context;
+  const source = position(file.path, sourceFile, call.getStart(sourceFile));
+  const id = staticString(staticProperty(argument, 'id'));
+  const path = staticString(staticProperty(argument, 'path'));
+  if (id === undefined || path === undefined) {
+    context.unknown(fileId(file), 'owns', source, 'defineRoute needs static id and path strings.');
+    return;
+  }
+  const node = `route:${file.path}#${name}`;
+  const permission = staticString(staticProperty(argument, 'permission'));
+  nodes.set(node, {
+    id: node, kind: 'route', stack: 'view', label: id, source: { ...source, symbol: name },
+    metadata: { path, ...(permission === undefined ? {} : { permission }) },
+  });
+  edges.push(edge(fileId(file), node, 'owns', 'declared', source, 'Exported defineRoute declaration'));
+
+  const specifier = lazyImport(staticProperty(argument, 'component'));
+  const resolved = specifier === undefined ? undefined : context.resolveImport(specifier, sourceFile.fileName);
+  const target = resolved && context.inputs.get(resolved.resolvedFileName);
+  if (target) {
+    edges.push(edge(node, fileId(target), 'renders', 'resolved', source, 'Route component module resolution'));
+  } else {
+    const reason = specifier === undefined
+      ? 'Route component is not a static lazy import.'
+      : 'Route component could not be resolved inside the frontend.';
+    context.unknown(node, 'renders', source, reason);
+  }
+  if (permission === undefined) return;
+  const permissionId = `permission:${permission}`;
+  nodes.set(permissionId, { id: permissionId, kind: 'permission', stack: 'shared', label: permission });
+  edges.push(edge(node, permissionId, 'requires_permission', 'declared', source, 'Declared route permission'));
+}
+
+function operationDefinitions(site: DefinitionSite, context: IndexContext) {
+  const { file, sourceFile, name, call, argument } = site;
+  const { nodes, edges } = context;
+  const source = position(file.path, sourceFile, call.getStart(sourceFile));
+  const id = staticString(staticProperty(argument, 'id'));
+  if (id === undefined) {
+    context.unknown(fileId(file), 'owns', source, 'defineOperation needs a static id string.');
+    return;
+  }
+  const httpOperationId = staticString(staticProperty(argument, 'httpOperationId'));
+  const effects = staticStrings(staticProperty(argument, 'effects'));
+  const invalidates = staticStrings(staticProperty(argument, 'invalidates'));
+  const node = `operation:${file.path}#${name}`;
+  nodes.set(node, {
+    id: node, kind: 'operation', stack: 'view', label: id, source: { ...source, symbol: name },
+    metadata: {
+      id,
+      ...(httpOperationId === undefined ? {} : { httpOperationId }),
+      ...(effects === undefined ? {} : { effects }),
+      ...(invalidates === undefined ? {} : { invalidates }),
+    },
+  });
+  edges.push(edge(fileId(file), node, 'owns', 'declared', source, 'Exported defineOperation declaration'));
+  const symbol = symbolId(file, name);
+  if (nodes.has(symbol)) edges.push(edge(node, symbol, 'implements', 'resolved', source, 'Operation implementation symbol'));
+  if (invalidates?.length) context.invalidations.push({ from: node, targets: invalidates, source });
+}
+
+/** Records exported `defineRoute(...)` and `defineOperation(...)` calls as graph nodes. */
+function addDefinitions(
+  file: ViewFile, sourceFile: ts.SourceFile, declarations: ReturnType<typeof namedDeclarations>, context: IndexContext,
+) {
+  const bindings = definitionBindings(sourceFile);
+  if (!bindings.routes.size && !bindings.operations.size && !bindings.namespaces.size) return;
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
+      if (declarations.get(declaration.name.text)?.exported !== true) continue;
+      const call = declaration.initializer;
+      if (!ts.isCallExpression(call)) continue;
+      const [argument] = call.arguments;
+      if (!argument || !ts.isObjectLiteralExpression(argument)) continue;
+      const kind = definitionKind(call, bindings);
+      if (!kind) continue;
+      const site = { file, sourceFile, name: declaration.name.text, call, argument };
+      if (kind === 'route') routeDefinitions(site, context);
+      else operationDefinitions(site, context);
+    }
+  }
+}
+
+/** Resolves declared invalidation targets after every file contributed its operations. */
+function linkInvalidations(context: IndexContext) {
+  const discovered = new Map<string, string[]>();
+  for (const node of context.nodes.values()) {
+    if (node.kind !== 'operation') continue;
+    discovered.set(node.label, [...(discovered.get(node.label) ?? []), node.id]);
+  }
+  for (const { from, targets, source } of context.invalidations) {
+    for (const declared of targets) {
+      const matches = discovered.get(declared.replace(/^(?:view|serve):/u, '')) ?? [];
+      const [only] = matches;
+      if (matches.length === 1 && only) {
+        context.edges.push(edge(from, only, 'invalidates', 'declared', source, 'Declared operation invalidation'));
+      } else {
+        const reason = matches.length === 0
+          ? 'Invalidation target has no discovered operation.'
+          : 'Invalidation target matches several operations.';
+        context.unknown(from, 'invalidates', source, reason);
+      }
+    }
+  }
 }
 
 function addDeclarations(file: ViewFile, sourceFile: ts.SourceFile, context: IndexContext) {
@@ -302,7 +506,8 @@ function addDeclarations(file: ViewFile, sourceFile: ts.SourceFile, context: Ind
   const id = fileId(file);
   nodes.set(id, { id, kind: file.vue ? 'component' : 'file', stack: 'view', label: basename(file.path),
     source: { path: file.path, line: 1, column: 1 } });
-  for (const [name, declaration] of namedDeclarations(sourceFile, checker)) {
+  const declarations = namedDeclarations(sourceFile, checker);
+  for (const [name, declaration] of declarations) {
     const symbol = symbolId(file, name);
     const source = name === 'default' && file.vue && !file.vue.script
       ? { path: file.path, line: 1, column: 1, symbol: name }
@@ -311,6 +516,7 @@ function addDeclarations(file: ViewFile, sourceFile: ts.SourceFile, context: Ind
       metadata: { exported: declaration.exported } });
     edges.push(edge(id, symbol, 'owns', 'resolved', source, 'TypeScript declaration or module export'));
   }
+  addDefinitions(file, sourceFile, declarations, context);
 }
 
 function addReferences(file: ViewFile, sourceFile: ts.SourceFile, context: IndexContext) {
@@ -427,7 +633,7 @@ export function analyzeView(root: string, frontend: string): Analysis {
   const { program, inputs, resolveImport } = compiler(files, config);
   const unknownId = 'external:view:unknown';
   const context: IndexContext = {
-    checker: program.getTypeChecker(), nodes, edges, inputs, resolveImport, aliases: config.paths,
+    checker: program.getTypeChecker(), nodes, edges, inputs, resolveImport, aliases: config.paths, invalidations: [],
     unknown(from, kind, source, reason) {
       nodes.set(unknownId, { id: unknownId, kind: 'external', stack: 'view', label: 'Unresolved view reference' });
       edges.push(edge(from, unknownId, kind, 'unknown', source, reason));
@@ -443,6 +649,7 @@ export function analyzeView(root: string, frontend: string): Analysis {
     const file = inputs.get(sourceFile.fileName);
     if (file) addReferences(file, sourceFile, context);
   }
+  linkInvalidations(context);
 
   const compareKey = <T>(key: (value: T) => string) => (a: T, b: T) => compare(key(a), key(b));
   return { nodes: [...nodes.values()].sort(compareKey(({ id }: GraphNode) => id)),

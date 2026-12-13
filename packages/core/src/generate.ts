@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
+import { discoverRoutes } from '../../orangeview/src/route-source.ts';
 import type { DiscoveredFeature } from './manifests.ts';
 import { parseStrictJson, resolveFeatureReference, safeWorkspacePath } from './paths.ts';
 import type { Diagnostic, ProjectConfig, Source } from './protocol.ts';
@@ -73,6 +74,23 @@ function loader(root: string, artifact: string, source: Source, reference: strin
   return `() => import(${JSON.stringify(specifier)})${projection}`;
 }
 
+function sourceRoutes(root: string, source: Source) {
+  const location = { path: posix.join(posix.dirname(source.path), 'routes.ts') };
+  try {
+    const text = readExisting(safeWorkspacePath(root, location.path, 'new'));
+    if (text === undefined) return [];
+    return discoverRoutes(location.path, text).map((route) => {
+      const [file = '', ...symbols] = route.component.split('#');
+      if (!file.startsWith('.')) {
+        throw new Error(`defineRoute component needs a relative import: ${file}`);
+      }
+      return { ...route, component: [posix.normalize(file), ...symbols].join('#') };
+    });
+  } catch (error) {
+    throw new GenerationError('ROUTE', (error as Error).message, location);
+  }
+}
+
 function registry(root: string, frontend: string, features: readonly DiscoveredFeature[]): Candidate {
   relativeProjectPath(root, frontend, 'directory');
   const path = posix.join(frontend, '.ocf/generated/registry.ts');
@@ -83,13 +101,13 @@ function registry(root: string, frontend: string, features: readonly DiscoveredF
   const operations = new Map<string, string>();
   for (const { id, stack, source, manifest } of features) {
     if (stack !== 'view') continue;
-    for (const route of manifest.routes ?? []) {
+    for (const route of manifest.routes ?? sourceRoutes(root, source)) {
       checkUnique(routeIds, route.id, 'route ID', source);
       checkUnique(routePaths, routeKey(route.path, source), 'route path', source);
       const meta = JSON.stringify({ featureId: id, permission: route.permission });
       routes.set(route.id, `  { name: ${JSON.stringify(route.id)}, path: ${JSON.stringify(route.path)}, component: ${loader(root, path, source, route.component, true)}, meta: ${meta} },\n`);
     }
-    for (const operation of manifest.operations) {
+    for (const operation of manifest.operations ?? []) {
       checkUnique(operationIds, operation.id, 'operation ID', source);
       const metadata = JSON.stringify({
         id: operation.id, featureId: id, httpOperationId: operation.httpOperationId,
@@ -228,7 +246,7 @@ export function generateProject(
     return {
       artifacts,
       diagnostics: [{
-        code: error.code, severity: 'error', category: 'generation',
+        schemaVersion: '1.1', code: error.code, severity: 'error', category: 'generation',
         message: error.message, location: error.location, evidence: [],
       }],
     };

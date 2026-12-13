@@ -15,7 +15,7 @@ const feature = {
   stack: 'view' as const,
   source: { path: `${path}/feature.json` },
   manifest: {
-    schemaVersion: '1.0' as const, id: 'articles', stack: 'view' as const, name: 'Articles',
+    schemaVersion: '1.1' as const, id: 'articles', stack: 'view' as const, name: 'Articles',
     description: 'Browse articles', entrypoint: 'index.ts', dependencies: [],
     routes: [{ id: 'articles.index', path: '/articles', component: 'Articles.vue' }],
     operations: [{
@@ -67,6 +67,44 @@ test('produces byte-stable lazy registries and detects drift without writing', (
   assert.equal(readFileSync(join(left, registry), 'utf8'), current + '// drift\n');
   assert.equal(generateProject(left, config, [feature], 'write').artifacts[0]?.status, 'updated');
   assert.equal(readFileSync(join(left, registry), 'utf8'), current);
+});
+
+test('discovers exported routes deterministically when the manifest omits routes', (t) => {
+  const left = project(t);
+  const right = project(t);
+  const { routes: _routes, ...manifest } = feature.manifest;
+  const auto = { ...feature, manifest };
+  const routeSource = (definitions: string[]) => [
+    `import { defineRoute as route } from '@orangecode/orangeview';`,
+    `const ignored = route({});`,
+    ...definitions,
+  ].join('\n');
+  const definitions = [
+    `export const later = route({ id: 'articles.z', path: '/z', component: () => import('./Articles.vue') });`,
+    `export const earlier = route({ id: 'articles.a', path: '/a', component: () => import('./Articles.vue'), permission: 'read' });`,
+  ];
+  put(left, `${path}/routes.ts`, routeSource(definitions));
+  put(right, `${path}/routes.ts`, routeSource([...definitions].reverse()));
+  for (const root of [left, right]) {
+    assert.deepEqual(generateProject(root, config, [auto], 'write'), {
+      artifacts: [{ path: registry, status: 'created' }], diagnostics: [],
+    });
+    assert.deepEqual(generateProject(root, config, [auto], 'check'), {
+      artifacts: [{ path: registry, status: 'current' }], diagnostics: [],
+    });
+  }
+  const result = readFileSync(join(left, registry), 'utf8');
+  assert.equal(result, readFileSync(join(right, registry), 'utf8'));
+  assert.match(result, /name: "articles.a".*import\("\.\.\/\.\.\/src\/features\/articles\/Articles.vue"\).*"permission":"read"/);
+  assert.match(result, /name: "articles.z"/);
+  assert.ok(result.indexOf('articles.a') < result.indexOf('articles.z'));
+
+  assert.deepEqual(generateProject(left, config, [feature], 'write'), {
+    artifacts: [{ path: registry, status: 'updated' }], diagnostics: [],
+  });
+  const explicit = readFileSync(join(left, registry), 'utf8');
+  assert.match(explicit, /name: "articles.index"/);
+  assert.doesNotMatch(explicit, /name: "articles\.[az]"/);
 });
 
 test('refuses unsafe route references and duplicate effective routes', (t) => {

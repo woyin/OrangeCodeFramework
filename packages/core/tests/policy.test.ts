@@ -9,7 +9,7 @@ function feature(name: string, dependencies: string[] = [], stack: 'view' | 'ser
   return {
     id: `${stack}:${name}`, stack, source: { path: `${directory}/${name}/feature.json` },
     manifest: {
-      schemaVersion: '1.0', id: name, stack, name, description: name,
+      schemaVersion: '1.1', id: name, stack, name, description: name,
       entrypoint: stack === 'view' ? 'index.ts' : 'public.go',
       publicSymbols: ['Public'], dependencies, routes: [], operations: [], rules: [], acceptance: [],
     },
@@ -133,4 +133,26 @@ test('accepts an explicit entrypoint symbol without exposing other exports', () 
     edge('a', 'b'), edge('a', 'main'), edge('a', 'other'),
   ]), [view, provider]);
   assert.deepEqual(issues.map(({ evidence }) => evidence), [['a', 'other']]);
+});
+
+test('serve features without an entrypoint expose only explicitly listed package symbols', () => {
+  const consumer = feature('a', ['serve:b'], 'serve');
+  const provider = feature('b', [], 'serve');
+  delete provider.manifest.entrypoint;
+  const caller = node('caller', 'service/internal/features/a/public.go', { stack: 'serve', featureId: consumer.id });
+  const path = 'service/internal/features/b/handlers.go';
+  const publicSymbol = node('public', path, {
+    stack: 'serve', kind: 'symbol', featureId: provider.id, source: { path, symbol: 'Public' },
+  });
+  const privateSymbol = node('private', path, {
+    stack: 'serve', kind: 'symbol', featureId: provider.id, source: { path, symbol: 'Private' },
+  });
+  const references = graph([caller, publicSymbol, privateSymbol], [
+    { from: 'caller', to: 'private', kind: 'calls', certainty: 'resolved', evidence: [] },
+    edge('caller', 'public', 'calls'),
+  ]);
+  assert.deepEqual(checkArchitecture(references, [consumer, provider]), [{
+    schemaVersion: '1.1', code: 'OCF-ARCH-PRIVATE-REFERENCE', severity: 'error', category: 'architecture',
+    message: 'serve:a references a private part of serve:b', evidence: ['caller', 'private'], location: caller.source,
+  }]);
 });

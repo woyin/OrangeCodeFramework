@@ -81,3 +81,117 @@ test('keeps TypeScript configuration inheritance and source reads inside the fro
   assert.ok(result.diagnostics.some(({ code }) => code === 'OCF-GRAPH-TS-CONFIG'));
   assert.ok(result.edges.some(({ certainty }) => certainty === 'unknown'));
 });
+
+test('indexes exported defineRoute and defineOperation declarations', (t) => {
+  const root = workspace(t, {
+    'frontend/src/features/articles/ArticleList.vue': '<template><p>Article list</p></template>',
+    'frontend/src/features/articles/routes.ts': [
+      'import { defineRoute } from "@orangecode/orangeview";',
+      'export const articleListRoute = defineRoute({',
+      '  id: "articles.listPage", path: "/admin/articles", permission: "articles.read",',
+      '  component: () => import("./ArticleList.vue"),',
+      '});',
+      'export const articleDetailRoute = defineRoute({',
+      '  id: "articles.detailPage", path: "/admin/articles/:id",',
+      '  component: () => { return import("./ArticleList.vue"); },',
+      '});',
+      'const hiddenRoute = defineRoute({ id: "articles.hidden", path: "/hidden", component: () => import("./ArticleList.vue") });',
+    ].join('\n'),
+    'frontend/src/features/articles/operations.ts': [
+      'import * as orangeview from "@orangecode/orangeview";',
+      'export const listArticles = orangeview.defineOperation({',
+      '  id: "articles.list", httpOperationId: "listArticles", effects: ["read"],',
+      '  input: source, output: source, execute: load,',
+      '});',
+      'export const createArticle = orangeview.defineOperation({',
+      '  id: "articles.create", effects: ["write"], invalidates: ["view:articles.list"],',
+      '  input: source, output: source, execute: save,',
+      '});',
+      'export const dynamicArticle = orangeview.defineOperation({ id: "articles.dynamic", effects: [kind] });',
+    ].join('\n'),
+  });
+  const result = analyzeView(root, 'frontend');
+  const routeId = 'route:frontend/src/features/articles/routes.ts#articleListRoute';
+  const route = result.nodes.find(({ id }) => id === routeId);
+  assert.equal(route?.kind, 'route');
+  assert.equal(route?.stack, 'view');
+  assert.equal(route?.label, 'articles.listPage');
+  assert.deepEqual(route?.metadata, { path: '/admin/articles', permission: 'articles.read' });
+  assert.equal(route?.source?.path, 'frontend/src/features/articles/routes.ts');
+  assert.equal(route?.source?.line, 2);
+  assert.equal(route?.source?.symbol, 'articleListRoute');
+  assert.ok(result.edges.some(({ from, to, kind, certainty }) => from === 'file:frontend/src/features/articles/routes.ts'
+    && to === routeId && kind === 'owns' && certainty === 'declared'));
+  assert.ok(result.edges.some(({ from, to, kind, certainty }) => from === routeId
+    && to === 'file:frontend/src/features/articles/ArticleList.vue' && kind === 'renders' && certainty === 'resolved'));
+  assert.ok(result.nodes.some(({ id, kind }) => id === 'permission:articles.read' && kind === 'permission'));
+  assert.ok(result.edges.some(({ from, to, kind }) => from === routeId
+    && to === 'permission:articles.read' && kind === 'requires_permission'));
+  assert.equal(result.nodes.some(({ id, kind }) => kind === 'route' && id.includes('hiddenRoute')), false);
+  assert.equal(result.nodes.some(({ id, kind }) => kind === 'route' && id.endsWith('#articleDetailRoute')), true);
+
+  const operationId = 'operation:frontend/src/features/articles/operations.ts#listArticles';
+  const operation = result.nodes.find(({ id }) => id === operationId);
+  assert.equal(operation?.kind, 'operation');
+  assert.equal(operation?.label, 'articles.list');
+  assert.deepEqual(operation?.metadata, { id: 'articles.list', httpOperationId: 'listArticles', effects: ['read'] });
+  assert.equal(operation?.source?.line, 2);
+  assert.ok(result.edges.some(({ from, to, kind, certainty }) => from === operationId
+    && to === 'symbol:frontend/src/features/articles/operations.ts#listArticles' && kind === 'implements'
+    && certainty === 'resolved'));
+  const created = result.nodes.find(({ id }) => id.endsWith('#createArticle'));
+  assert.deepEqual(created?.metadata, {
+    id: 'articles.create', effects: ['write'], invalidates: ['view:articles.list'],
+  });
+  assert.ok(result.edges.some(({ from, to, kind }) => from === created?.id && to === operationId && kind === 'invalidates'));
+  const dynamic = result.nodes.find(({ id }) => id.endsWith('#dynamicArticle'));
+  assert.deepEqual(dynamic?.metadata, { id: 'articles.dynamic' });
+  assert.deepEqual(analyzeView(root, 'frontend'), result);
+});
+
+test('keeps unreadable definitions visible as explicit unknown references', (t) => {
+  const root = workspace(t, {
+    'frontend/src/features/articles/ArticleList.vue': '<template><p>Article list</p></template>',
+    'frontend/src/features/articles/routes.ts': [
+      'import { defineRoute } from "@orangecode/orangeview";',
+      'export const dynamicRoute = defineRoute({ id: routeId, path: "/dynamic", component: () => import("./ArticleList.vue") });',
+      'export const eagerRoute = defineRoute({ id: "articles.eager", path: "/eager", component: () => mount() });',
+      'export const missingRoute = defineRoute({ id: "articles.gone", path: "/gone", component: () => import("./Gone.vue") });',
+    ].join('\n'),
+    'frontend/src/features/articles/operations.ts': [
+      'import { defineOperation } from "@orangecode/orangeview";',
+      'export const nameless = defineOperation({ output: source });',
+      'export const lost = defineOperation({ id: "articles.lost", invalidates: ["articles.unknown"] });',
+    ].join('\n'),
+  });
+  const result = analyzeView(root, 'frontend');
+  assert.equal(result.nodes.some(({ id, kind }) => kind === 'route' && id.includes('dynamicRoute')), false);
+  assert.equal(result.nodes.some(({ id, kind }) => kind === 'operation' && id.includes('nameless')), false);
+  assert.ok(result.diagnostics.some(({ message }) => message === 'defineRoute needs static id and path strings.'));
+  assert.ok(result.diagnostics.some(({ message }) => message === 'defineOperation needs a static id string.'));
+  assert.ok(result.diagnostics.some(({ message }) => message === 'Route component is not a static lazy import.'));
+  assert.ok(result.diagnostics.some(({ message }) => message === 'Route component could not be resolved inside the frontend.'));
+  assert.ok(result.diagnostics.some(({ message }) => message === 'Invalidation target has no discovered operation.'));
+  assert.ok(result.edges.some(({ from, to, kind, certainty }) => from === 'route:frontend/src/features/articles/routes.ts#eagerRoute'
+    && to === 'external:view:unknown' && kind === 'renders' && certainty === 'unknown'));
+  assert.ok(result.edges.some(({ from, to, kind, certainty }) => from === 'operation:frontend/src/features/articles/operations.ts#lost'
+    && to === 'external:view:unknown' && kind === 'invalidates' && certainty === 'unknown'));
+});
+
+test('marks an invalidation target with several operations as ambiguous', (t) => {
+  const root = workspace(t, {
+    'frontend/src/features/articles/operations.ts': [
+      'import { defineOperation } from "@orangecode/orangeview";',
+      'export const listArticles = defineOperation({ id: "articles.list" });',
+    ].join('\n'),
+    'frontend/src/features/drafts/operations.ts': [
+      'import { defineOperation } from "@orangecode/orangeview";',
+      'export const listDrafts = defineOperation({ id: "articles.list" });',
+      'export const createDraft = defineOperation({ id: "articles.create", invalidates: ["articles.list"] });',
+    ].join('\n'),
+  });
+  const result = analyzeView(root, 'frontend');
+  assert.equal(result.nodes.filter(({ kind }) => kind === 'operation').length, 3);
+  assert.ok(result.diagnostics.some(({ message }) => message === 'Invalidation target matches several operations.'));
+  assert.equal(result.edges.some(({ kind, certainty }) => kind === 'invalidates' && certainty !== 'unknown'), false);
+});

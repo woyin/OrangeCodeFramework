@@ -71,8 +71,8 @@ test("levels preserve manifest and contract priority, inclusion and unknown prov
       { from: featureId, to: "view:drafts", kind: "imports", certainty: "unknown", evidence: [{ reason: "dynamic" }] },
     ],
     diagnostics: [
-      { severity: "warning", code: "OCF-GRAPH-DYNAMIC", message: "Unresolved", category: "graph", evidence: [], location: source },
-      { severity: "warning", code: "OCF-TEST-NAME", message: "Fixture", category: "test", evidence: [], location: source },
+      { schemaVersion: "1.1", severity: "warning", code: "OCF-GRAPH-DYNAMIC", message: "Unresolved", category: "graph", evidence: [], location: source },
+      { schemaVersion: "1.1", severity: "warning", code: "OCF-TEST-NAME", message: "Fixture", category: "test", evidence: [], location: source },
     ],
   };
 

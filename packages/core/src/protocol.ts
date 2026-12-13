@@ -34,11 +34,16 @@ export interface GraphEdge {
   evidence: Array<{ reason: string; source?: Source }>;
 }
 
+export type DiagnosticCategory =
+  | 'schema' | 'architecture' | 'graph' | 'generation'
+  | 'test' | 'security' | 'runtime' | 'tooling';
+
 export interface Diagnostic {
+  schemaVersion: '1.1';
   code: string;
   severity: 'error' | 'warning' | 'info';
   message: string;
-  category: string;
+  category: DiagnosticCategory;
   location?: Source;
   evidence: string[];
   rule?: string;

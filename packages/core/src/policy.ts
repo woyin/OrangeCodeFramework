@@ -7,8 +7,8 @@ type Layer = 'feature' | 'platform' | 'shared';
 
 function issue(code: string, message: string, evidence: string[], location?: Source): Diagnostic {
   return {
-    code: `OCF-ARCH-${code}`, severity: 'error', message, category: 'architecture', evidence,
-    ...(location && { location }),
+    schemaVersion: '1.1', code: `OCF-ARCH-${code}`, severity: 'error', message, category: 'architecture', evidence,
+    location: location ?? { path: 'ocf.config.json' },
   };
 }
 
@@ -46,13 +46,23 @@ function isPublic(target: GraphNode, feature: DiscoveredFeature): boolean {
   // The Go package is the import boundary. Its individual references are checked on symbol edges.
   if (target.kind === 'package' && target.stack === 'serve') return true;
   const location = target.source;
-  const [entrypoint = '', entrySymbol] = feature.manifest.entrypoint.split('#', 2);
-  if (!location || location.path !== posix.join(posix.dirname(feature.source.path), entrypoint)) {
-    return false;
+  if (!location) return false;
+  const entry = feature.manifest.entrypoint;
+  if (entry) {
+    const [entrypoint = '', entrySymbol] = entry.split('#', 2);
+    if (location.path !== posix.join(posix.dirname(feature.source.path), entrypoint)) {
+      return false;
+    }
+    if (target.kind !== 'symbol') return true;
+    const symbol = location.symbol;
+    return symbol !== undefined && (symbol === entrySymbol || (feature.manifest.publicSymbols ?? []).includes(symbol));
   }
-  if (target.kind !== 'symbol') return true;
-  const symbol = location.symbol;
-  return symbol !== undefined && (symbol === entrySymbol || (feature.manifest.publicSymbols ?? []).includes(symbol));
+  // Go serve features without an explicit entrypoint expose symbols listed in publicSymbols across their package.
+  if (feature.stack === 'serve' && target.kind === 'symbol') {
+    const symbol = location.symbol;
+    return symbol !== undefined && (feature.manifest.publicSymbols ?? []).includes(symbol);
+  }
+  return false;
 }
 
 function cycleDiagnostics(dependencies: Dependency[], code: string): Diagnostic[] {
