@@ -1,0 +1,27 @@
+{
+  "name": "@orangecode/arm-e-view",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && vue-tsc --noEmit",
+    "typecheck": "vue-tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@orangecode/orangeview": "file:../../../../packages/orangeview",
+    "@tanstack/vue-query": "5.108.7",
+    "pinia": "4.1.0",
+    "vue": "3.5.42",
+    "vue-router": "4.6.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.13",
+    "@vitejs/plugin-vue": "6.0.7",
+    "typescript": "5.9.3",
+    "vite": "8.0.16",
+    "vue-tsc": "3.3.2"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.1",
+  "id": "categories",
+  "stack": "serve",
+  "name": "Category management",
+  "description": "Console category listing and editor-only create, update and delete with in-use protection.",
+  "entrypoint": "categories.go#Register",
+  "publicSymbols": ["Register"],
+  "dependencies": [],
+  "operations": [
+    { "id": "categories.list", "handler": "categories.go#Register", "httpOperationId": "listCategories", "effects": ["read"] },
+    { "id": "categories.create", "handler": "categories.go#Register", "httpOperationId": "createCategory", "effects": ["write"] },
+    { "id": "categories.update", "handler": "categories.go#Register", "httpOperationId": "updateCategory", "effects": ["write"] },
+    { "id": "categories.delete", "handler": "categories.go#Register", "httpOperationId": "deleteCategory", "effects": ["write"] }
+  ],
+  "rules": [
+    {
+      "id": "categories.in-use",
+      "description": "Deleting a category that still holds articles answers 409 CATEGORY_IN_USE.",
+      "enforcedBy": ["backend", "database"]
+    }
+  ],
+  "acceptance": []
+}

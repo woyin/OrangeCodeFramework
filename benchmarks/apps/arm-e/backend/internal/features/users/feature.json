@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.1",
+  "id": "users",
+  "stack": "serve",
+  "name": "User administration",
+  "description": "Administrator-only user listing, account creation and activation.",
+  "entrypoint": "users.go#Register",
+  "publicSymbols": ["Register"],
+  "dependencies": [],
+  "operations": [
+    { "id": "users.list", "handler": "users.go#Register", "httpOperationId": "listUsers", "effects": ["read"] },
+    { "id": "users.create", "handler": "users.go#Register", "httpOperationId": "createUser", "effects": ["write"] },
+    { "id": "users.active", "handler": "users.go#Register", "httpOperationId": "setUserActive", "effects": ["write"] }
+  ],
+  "rules": [
+    {
+      "id": "users.protection",
+      "description": "An administrator cannot disable the own account and the last active administrator must remain.",
+      "enforcedBy": ["backend", "database"]
+    }
+  ],
+  "acceptance": []
+}

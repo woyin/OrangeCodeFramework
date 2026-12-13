@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "1.1",
+  "id": "auth",
+  "stack": "serve",
+  "name": "Session and authentication",
+  "description": "Login, logout and the current session view with anti-enumeration and CSRF rules.",
+  "entrypoint": "auth.go#Register",
+  "publicSymbols": ["Register"],
+  "dependencies": [],
+  "operations": [
+    { "id": "auth.login", "handler": "auth.go#Register", "httpOperationId": "login", "effects": ["write"] },
+    { "id": "auth.logout", "handler": "auth.go#Register", "httpOperationId": "logout", "effects": ["write"] },
+    { "id": "auth.me", "handler": "auth.go#Register", "httpOperationId": "getMe", "effects": ["read"] }
+  ],
+  "rules": [
+    {
+      "id": "auth.anti-enumeration",
+      "description": "Login answers 401 INVALID_CREDENTIALS for unknown, wrong and disabled credentials and never 403.",
+      "enforcedBy": ["backend"]
+    },
+    {
+      "id": "auth.csrf",
+      "description": "Every authenticated mutating request must repeat the session CSRF token in X-CSRF-Token.",
+      "enforcedBy": ["backend"]
+    }
+  ],
+  "acceptance": [
+    {
+      "id": "auth.login-uniform",
+      "description": "Unknown email, wrong password and disabled account all answer 401 INVALID_CREDENTIALS.",
+      "tests": ["auth_test.go#TestLoginAntiEnumeration"]
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "1.1",
+  "id": "articles",
+  "stack": "view",
+  "name": "Article console",
+  "description": "Role-aware article table, draft editor with optimistic locking and workflow controls.",
+  "entrypoint": "operations.ts",
+  "publicSymbols": [
+    "listArticles",
+    "getArticle",
+    "createArticle",
+    "updateArticle",
+    "deleteArticle",
+    "transitionArticle"
+  ],
+  "dependencies": [
+    "view:categories"
+  ],
+  "operations": [
+    {
+      "id": "articles.list",
+      "handler": "operations.ts#listArticles",
+      "httpOperationId": "listArticles",
+      "effects": [
+        "read"
+      ]
+    },
+    {
+      "id": "articles.get",
+      "handler": "operations.ts#getArticle",
+      "httpOperationId": "getArticle",
+      "effects": [
+        "read"
+      ]
+    },
+    {
+      "id": "articles.create",
+      "handler": "operations.ts#createArticle",
+      "httpOperationId": "createArticle",
+      "effects": [
+        "write"
+      ]
+    },
+    {
+      "id": "articles.update",
+      "handler": "operations.ts#updateArticle",
+      "httpOperationId": "updateArticle",
+      "effects": [
+        "write"
+      ]
+    },
+    {
+      "id": "articles.delete",
+      "handler": "operations.ts#deleteArticle",
+      "httpOperationId": "deleteArticle",
+      "effects": [
+        "write"
+      ]
+    },
+    {
+      "id": "articles.transition",
+      "handler": "operations.ts#transitionArticle",
+      "httpOperationId": "transitionArticle",
+      "effects": [
+        "write"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "view.no-silent-overwrite",
+      "description": "A version conflict is shown with a reload option; the editor never overwrites silently.",
+      "enforcedBy": [
+        "frontend"
+      ]
+    }
+  ],
+  "acceptance": []
+}

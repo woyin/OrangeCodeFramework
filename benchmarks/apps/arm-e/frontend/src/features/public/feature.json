@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "1.1",
+  "id": "public",
+  "stack": "view",
+  "name": "Public catalog",
+  "description": "Responsive catalog listing and detail for published articles with escaped bodies.",
+  "entrypoint": "operations.ts",
+  "publicSymbols": [
+    "listPublicArticles",
+    "getPublicArticle",
+    "listPublicCategories"
+  ],
+  "dependencies": [],
+  "operations": [
+    {
+      "id": "public.articles.list",
+      "handler": "operations.ts#listPublicArticles",
+      "httpOperationId": "listPublicArticles",
+      "effects": [
+        "read"
+      ]
+    },
+    {
+      "id": "public.articles.get",
+      "handler": "operations.ts#getPublicArticle",
+      "httpOperationId": "getPublicArticle",
+      "effects": [
+        "read"
+      ]
+    },
+    {
+      "id": "public.categories.list",
+      "handler": "operations.ts#listPublicCategories",
+      "httpOperationId": "listPublicCategories",
+      "effects": [
+        "read"
+      ]
+    }
+  ],
+  "rules": [],
+  "acceptance": []
+}

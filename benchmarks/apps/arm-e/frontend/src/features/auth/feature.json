@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "1.1",
+  "id": "auth",
+  "stack": "view",
+  "name": "Session and administration",
+  "description": "Login form, administrator user management and the audit trail view.",
+  "entrypoint": "operations.ts",
+  "publicSymbols": [
+    "loginOperation",
+    "logoutOperation",
+    "listUsers",
+    "setUserActive",
+    "listAudit"
+  ],
+  "dependencies": [],
+  "operations": [
+    { "id": "auth.login", "handler": "operations.ts#loginOperation", "httpOperationId": "login", "effects": ["write"] },
+    { "id": "auth.logout", "handler": "operations.ts#logoutOperation", "httpOperationId": "logout", "effects": ["write"] },
+    { "id": "auth.users", "handler": "operations.ts#listUsers", "httpOperationId": "listUsers", "effects": ["read"] },
+    { "id": "auth.users.active", "handler": "operations.ts#setUserActive", "httpOperationId": "setUserActive", "effects": ["write"] },
+    { "id": "auth.audit", "handler": "operations.ts#listAudit", "httpOperationId": "listAudit", "effects": ["read"] }
+  ],
+  "rules": [
+    {
+      "id": "view.anti-enumeration",
+      "description": "The login form shows one generic message and never reveals whether an account exists.",
+      "enforcedBy": ["frontend"]
+    }
+  ],
+  "acceptance": []
+}

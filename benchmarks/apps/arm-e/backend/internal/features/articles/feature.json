@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "1.1",
+  "id": "articles",
+  "stack": "serve",
+  "name": "Article console",
+  "description": "Authenticated article listing, draft creation and editing, workflow transitions and draft deletion with optimistic locking.",
+  "entrypoint": "articles.go#Register",
+  "publicSymbols": ["Register"],
+  "dependencies": [],
+  "operations": [
+    { "id": "articles.list", "handler": "articles.go#Register", "httpOperationId": "listArticles", "effects": ["read"] },
+    { "id": "articles.create", "handler": "articles.go#Register", "httpOperationId": "createArticle", "effects": ["write"] },
+    { "id": "articles.get", "handler": "articles.go#Register", "httpOperationId": "getArticle", "effects": ["read"] },
+    { "id": "articles.update", "handler": "articles.go#Register", "httpOperationId": "updateArticle", "effects": ["write"] },
+    { "id": "articles.delete", "handler": "articles.go#Register", "httpOperationId": "deleteArticle", "effects": ["write"] },
+    { "id": "articles.transition", "handler": "articles.go#Register", "httpOperationId": "transitionArticle", "effects": ["write"] }
+  ],
+  "rules": [
+    {
+      "id": "articles.optimistic-lock",
+      "description": "Mutations require If-Match with the quoted version, answer 428 without it and 409 VERSION_CONFLICT for a stale value.",
+      "enforcedBy": ["backend", "database"]
+    },
+    {
+      "id": "articles.ownership",
+      "description": "An author reaches only the own articles; a foreign article is reported as 404 NOT_FOUND.",
+      "enforcedBy": ["backend"]
+    },
+    {
+      "id": "articles.workflow",
+      "description": "draft to in_review, in_review to published or draft, published to archived; archived is terminal.",
+      "enforcedBy": ["backend"]
+    }
+  ],
+  "acceptance": [
+    {
+      "id": "articles.workflow-matrix",
+      "description": "Allowed and forbidden transitions per role and state, including the terminal archived state.",
+      "tests": ["workflow_test.go#TestWorkflowTransitions"]
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.1",
+  "id": "public",
+  "stack": "serve",
+  "name": "Public catalog",
+  "description": "Anonymous health probes, article catalog and detail limited to published articles with escaped content.",
+  "entrypoint": "public.go#Register",
+  "publicSymbols": ["Register", "RegisterHealth"],
+  "dependencies": [],
+  "operations": [
+    { "id": "public.health.live", "handler": "health.go#RegisterHealth", "httpOperationId": "liveness", "effects": ["none"] },
+    { "id": "public.health.ready", "handler": "health.go#RegisterHealth", "httpOperationId": "readiness", "effects": ["read"] },
+    { "id": "public.articles.list", "handler": "public.go#Register", "httpOperationId": "listPublicArticles", "effects": ["read"] },
+    { "id": "public.articles.get", "handler": "public.go#Register", "httpOperationId": "getPublicArticle", "effects": ["read"] },
+    { "id": "public.categories.list", "handler": "public.go#Register", "httpOperationId": "listPublicCategories", "effects": ["read"] }
+  ],
+  "rules": [
+    {
+      "id": "public.visibility",
+      "description": "Only published articles are public; drafts, articles in review and archived articles answer 404.",
+      "enforcedBy": ["backend", "database"]
+    },
+    {
+      "id": "public.escaping",
+      "description": "Raw HTML in a stored body is escaped before it leaves the public endpoint.",
+      "enforcedBy": ["backend"]
+    }
+  ],
+  "acceptance": []
+}

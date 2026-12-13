@@ -1,0 +1,51 @@
+{
+  "schemaVersion": "1.1",
+  "id": "categories",
+  "stack": "view",
+  "name": "Category console",
+  "description": "Editor-only category list with create, rename and delete, including the in-use conflict.",
+  "entrypoint": "operations.ts",
+  "publicSymbols": [
+    "listCategories",
+    "createCategory",
+    "updateCategory",
+    "deleteCategory"
+  ],
+  "dependencies": [],
+  "operations": [
+    {
+      "id": "categories.list",
+      "handler": "operations.ts#listCategories",
+      "httpOperationId": "listCategories",
+      "effects": [
+        "read"
+      ]
+    },
+    {
+      "id": "categories.create",
+      "handler": "operations.ts#createCategory",
+      "httpOperationId": "createCategory",
+      "effects": [
+        "write"
+      ]
+    },
+    {
+      "id": "categories.update",
+      "handler": "operations.ts#updateCategory",
+      "httpOperationId": "updateCategory",
+      "effects": [
+        "write"
+      ]
+    },
+    {
+      "id": "categories.delete",
+      "handler": "operations.ts#deleteCategory",
+      "httpOperationId": "deleteCategory",
+      "effects": [
+        "write"
+      ]
+    }
+  ],
+  "rules": [],
+  "acceptance": []
+}
