@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { workspace as createWorkspace } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('../ocf.mjs', import.meta.url));
 
 function workspace(t) {
-  const directory = mkdtempSync(fileURLToPath(new URL('.ocf-test-', import.meta.url)));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = createWorkspace(t, 'ocf-test-');
   return directory;
 }
 

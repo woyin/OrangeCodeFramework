@@ -4,7 +4,8 @@ import { ArticleListView } from "../features/articles";
 import type { ArticleSource } from "../features/articles";
 import App from "./App.vue";
 
-const source: ArticleSource = import.meta.env.VITE_OCF_API === "1" ? "api" : "fixture";
+const source: ArticleSource =
+  import.meta.env.VITE_OCF_API === "1" ? "api" : "fixture";
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [

@@ -54,7 +54,7 @@ func workspace(request Request) (string, string, []string, error) {
 	if err != nil {
 		return "", "", nil, err
 	}
-	if err := checkModule(dir); err != nil {
+	if err := checkModule(root, dir); err != nil {
 		return "", "", nil, err
 	}
 	return root, dir, files, nil
@@ -96,7 +96,23 @@ func collectSources(root, dir string) ([]string, error) {
 	return paths, err
 }
 
-func checkModule(dir string) error {
+// The CLI passes the application root, which can be nested in a repository.
+// Stop at the nearest enclosing repository or Go module, or keep the app root.
+func replacementBoundary(root string) string {
+	for dir := root; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		git, err := os.Lstat(filepath.Join(dir, ".git"))
+		if err == nil && (git.IsDir() || git.Mode().IsRegular()) {
+			return dir
+		}
+		mod, err := os.Lstat(filepath.Join(dir, "go.mod"))
+		if err == nil && mod.Mode().IsRegular() {
+			return dir
+		}
+	}
+	return root
+}
+
+func checkModule(root, dir string) error {
 	input, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 	if err != nil {
 		return fmt.Errorf("read backend go.mod: %w", err)
@@ -105,6 +121,7 @@ func checkModule(dir string) error {
 	if err != nil {
 		return fmt.Errorf("parse backend go.mod: %w", err)
 	}
+	boundary := replacementBoundary(root)
 	for _, replacement := range module.Replace {
 		if replacement.New.Version != "" {
 			continue
@@ -113,13 +130,37 @@ func checkModule(dir string) error {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(dir, path)
 		}
+		_, inside := relativePath(boundary, path)
+		if path == dir || (path != boundary && !inside) {
+			return fmt.Errorf("local Go module replacement must remain inside the workspace boundary: %s", replacement.Old.Path)
+		}
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil || resolved != path {
 			return fmt.Errorf("local Go module replacement does not resolve to a regular path: %s", replacement.Old.Path)
 		}
-		if _, inside := relativePath(dir, resolved); !inside {
-			return fmt.Errorf("local Go module replacement must remain inside backend: %s", replacement.Old.Path)
+		if err := checkReplacementModule(path); err != nil {
+			return fmt.Errorf("invalid local Go module replacement for %s: %w", replacement.Old.Path, err)
 		}
+	}
+	return nil
+}
+
+func checkReplacementModule(dir string) error {
+	path := filepath.Join(dir, "go.mod")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("target must contain a regular go.mod file")
+	}
+	input, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	module, err := modfile.Parse("go.mod", input, nil)
+	if err != nil {
+		return err
+	}
+	if module.Module == nil || module.Module.Mod.Path == "" {
+		return errors.New("target go.mod must declare a module")
 	}
 	return nil
 }

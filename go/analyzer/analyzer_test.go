@@ -230,6 +230,59 @@ func TestBoundaryAndMissingModules(t *testing.T) {
 	}
 }
 
+func TestLocalReplacementBoundary(t *testing.T) {
+	fixture := moduleFixture(t, map[string]string{
+		"app/backend/main.go": "package app\nimport _ \"example.com/dependency\"\n",
+		"shared/go.mod":       "module example.com/dependency\n",
+		"shared/lib.go":       "package dependency\n",
+		"invalid/go.mod":      "go 1.27.5\n",
+	})
+	repo := filepath.Join(fixture, "backend")
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := moduleFixture(t, map[string]string{"go.mod": "module example.com/dependency\n"})
+	if err := os.Symlink(filepath.Join(outside, "backend"), filepath.Join(repo, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "linked-module"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "backend", "go.mod"), filepath.Join(repo, "linked-module", "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, target string
+		valid        bool
+	}{
+		{"shared module", "../../shared", true},
+		{"outside repository", filepath.Join(outside, "backend"), false},
+		{"non-module directory", "../..", false},
+		{"non-module file", "../../shared/lib.go", false},
+		{"missing module directive", "../../invalid", false},
+		{"target symlink", "../../linked", false},
+		{"go.mod symlink", "../../linked-module", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(repo, "app")
+			input := "module example.com/app\n\ngo 1.27.5\n\nrequire example.com/dependency v0.0.0\n" +
+				"replace example.com/dependency => " + tc.target + "\n"
+			if err := os.WriteFile(filepath.Join(root, "backend", "go.mod"), []byte(input), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Analyze(context.Background(), Request{Root: root, Backend: "backend"})
+			if tc.valid {
+				if err != nil || len(result.Diagnostics) != 0 {
+					t.Fatalf("analyze: %v; diagnostics: %+v", err, result.Diagnostics)
+				}
+			} else if err == nil {
+				t.Fatal("accepted invalid local replacement")
+			}
+		})
+	}
+}
+
 func TestCanceledWorkspaceLoad(t *testing.T) {
 	root := appFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())

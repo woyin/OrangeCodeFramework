@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.1",
+  "id": "articles",
+  "stack": "view",
+  "name": "Example article list",
+  "description": "Display the result of the public article operation.",
+  "entrypoint": "operations.ts",
+  "publicSymbols": ["listArticles"],
+  "dependencies": [],
+  "routes": [
+    {
+      "id": "articles.index",
+      "path": "/articles",
+      "component": "ArticleList.vue"
+    }
+  ],
+  "operations": [
+    {
+      "id": "articles.list",
+      "handler": "operations.ts#listArticles",
+      "httpOperationId": "listArticles",
+      "effects": ["read"]
+    }
+  ],
+  "rules": [],
+  "acceptance": []
+}

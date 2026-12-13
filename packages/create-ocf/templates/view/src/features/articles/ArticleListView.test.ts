@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
@@ -40,7 +40,9 @@ it("shows a pending announcement, then renders the articles", async () => {
   mount();
 
   expect(target.querySelector("h1")?.textContent).toBe("Articles");
-  expect(target.querySelector('[role="status"]')?.textContent).toBe("Loading articles…");
+  expect(target.querySelector('[role="status"]')?.textContent).toBe(
+    "Loading articles…",
+  );
   expect(loadArticles).toHaveBeenCalledWith("api", expect.any(AbortSignal));
 
   request.resolve({ items: [{ id: "1", title: "First article" }] });
@@ -56,18 +58,24 @@ it("announces that the list is empty", async () => {
   mount();
 
   await vi.waitFor(() => {
-    expect(target.querySelector('[role="status"]')?.textContent).toBe("No articles yet.");
+    expect(target.querySelector('[role="status"]')?.textContent).toBe(
+      "No articles yet.",
+    );
     expect(target.querySelector("ul")).toBeNull();
   });
 });
 
 it("announces an error and fetches again when Retry is clicked", async () => {
   loadArticles.mockRejectedValueOnce(new Error("API unavailable"));
-  loadArticles.mockResolvedValueOnce({ items: [{ id: "1", title: "Recovered article" }] });
+  loadArticles.mockResolvedValueOnce({
+    items: [{ id: "1", title: "Recovered article" }],
+  });
   mount();
 
   await vi.waitFor(() => {
-    expect(target.querySelector('[role="alert"]')?.textContent).toBe("Could not load articles.");
+    expect(target.querySelector('[role="alert"]')?.textContent).toBe(
+      "Could not load articles.",
+    );
   });
   const retry = target.querySelector("button");
   expect(retry?.textContent).toBe("Retry");
@@ -76,31 +84,40 @@ it("announces an error and fetches again when Retry is clicked", async () => {
   await vi.waitFor(() => {
     expect(loadArticles).toHaveBeenCalledTimes(2);
     expect(target.querySelector('[role="alert"]')).toBeNull();
-    expect(target.querySelector("ul > li")?.textContent).toBe("Recovered article");
+    expect(target.querySelector("ul > li")?.textContent).toBe(
+      "Recovered article",
+    );
   });
 });
 
-it.each(["success", "failure"] as const)("aborts on unmount and ignores late %s", async (outcome) => {
-  const request = deferArticles();
-  loadArticles.mockReturnValueOnce(request.promise);
-  loadArticles.mockResolvedValueOnce({ items: [{ id: "new", title: "Current article" }] });
-  mount();
+it.each(["success", "failure"] as const)(
+  "aborts on unmount and ignores late %s",
+  async (outcome) => {
+    const request = deferArticles();
+    loadArticles.mockReturnValueOnce(request.promise);
+    loadArticles.mockResolvedValueOnce({
+      items: [{ id: "new", title: "Current article" }],
+    });
+    mount();
 
-  const signal = loadArticles.mock.calls[0]?.[1];
-  expect(signal?.aborted).toBe(false);
-  unmount();
-  expect(signal?.aborted).toBe(true);
-  expect(target.childNodes).toHaveLength(0);
-  mount();
+    const signal = loadArticles.mock.calls[0]?.[1];
+    expect(signal?.aborted).toBe(false);
+    unmount();
+    expect(signal?.aborted).toBe(true);
+    expect(target.childNodes).toHaveLength(0);
+    mount();
 
-  if (outcome === "success") {
-    request.resolve({ items: [{ id: "old", title: "Stale article" }] });
-  } else {
-    request.reject(new Error("Late error"));
-  }
-  await request.promise.catch(() => {});
-  await nextTick();
+    if (outcome === "success") {
+      request.resolve({ items: [{ id: "old", title: "Stale article" }] });
+    } else {
+      request.reject(new Error("Late error"));
+    }
+    await request.promise.catch(() => {});
+    await nextTick();
 
-  expect(target.querySelector('[role="alert"]')).toBeNull();
-  expect([...target.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["Current article"]);
-});
+    expect(target.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      [...target.querySelectorAll("li")].map((item) => item.textContent),
+    ).toEqual(["Current article"]);
+  },
+);

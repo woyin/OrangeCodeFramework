@@ -18,18 +18,29 @@ describe("listArticles", () => {
   it("propagates cancellation to both adapters", async () => {
     const controller = new AbortController();
     controller.abort();
-    const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(controller.signal.reason);
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockRejectedValue(controller.signal.reason);
     vi.stubGlobal("fetch", fetch);
 
-    await expect(listArticles("fixture", controller.signal)).rejects.toBe(controller.signal.reason);
-    await expect(listArticles("api", controller.signal)).rejects.toBe(controller.signal.reason);
-    expect(fetch).toHaveBeenCalledWith("/api/articles", { signal: controller.signal });
+    await expect(listArticles("fixture", controller.signal)).rejects.toBe(
+      controller.signal.reason,
+    );
+    await expect(listArticles("api", controller.signal)).rejects.toBe(
+      controller.signal.reason,
+    );
+    expect(fetch).toHaveBeenCalledWith("/api/articles", {
+      signal: controller.signal,
+    });
   });
 
   it("loads same-origin API data and accepts an empty result", async () => {
     const signal = new AbortController().signal;
-    const fetch = vi.fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(Response.json({ items: [{ id: "42", title: "From PostgreSQL" }] }))
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ items: [{ id: "42", title: "From PostgreSQL" }] }),
+      )
       .mockResolvedValueOnce(Response.json({ items: [] }));
     vi.stubGlobal("fetch", fetch);
 
@@ -44,7 +55,9 @@ describe("listArticles", () => {
     const readBody = vi.spyOn(response, "json");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
 
-    await expect(listArticles("api", new AbortController().signal)).rejects.toThrow("503");
+    await expect(
+      listArticles("api", new AbortController().signal),
+    ).rejects.toThrow("503");
     expect(readBody).not.toHaveBeenCalled();
   });
 
@@ -57,7 +70,8 @@ describe("listArticles", () => {
   ])("rejects malformed API data %#", async (body) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(body)));
 
-    await expect(listArticles("api", new AbortController().signal))
-      .rejects.toThrow("Invalid articles response");
+    await expect(
+      listArticles("api", new AbortController().signal),
+    ).rejects.toThrow("Invalid articles response");
   });
 });

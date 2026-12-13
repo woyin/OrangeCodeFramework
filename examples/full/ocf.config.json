@@ -1,0 +1,7 @@
+{
+  "schemaVersion": "1.0",
+  "stack": "full",
+  "openapi": "api/openapi.json",
+  "frontend": "frontend",
+  "backend": "backend"
+}

@@ -1,0 +1,54 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OrangeCodeFramework starter API",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/articles": {
+      "get": {
+        "operationId": "listArticles",
+        "summary": "List starter articles",
+        "responses": {
+          "200": {
+            "description": "Article list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArticlesResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Article storage unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Article": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" }
+        }
+      },
+      "ArticlesResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Article" }
+          }
+        }
+      }
+    }
+  }
+}

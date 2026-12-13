@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { workspace } from './workspace.mjs';
 
 const cli = fileURLToPath(new URL('../ocf.mjs', import.meta.url));
 const feature = 'view:articles';
@@ -15,8 +16,7 @@ function run(cwd, ...args) {
 }
 
 function project(t) {
-  const parent = mkdtempSync(fileURLToPath(new URL('.ocf-test-', import.meta.url)));
-  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const parent = workspace(t, 'ocf-test-');
   const initialized = run(parent, 'init', '--stack', 'view', '--dir', 'starter');
   assert.equal(initialized.status, 0, initialized.stderr);
   return join(parent, 'starter');

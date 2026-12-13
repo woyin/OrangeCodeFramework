@@ -50,12 +50,13 @@ type edge struct {
 }
 
 type diagnostic struct {
-	Code     string   `json:"code"`
-	Severity string   `json:"severity"`
-	Message  string   `json:"message"`
-	Category string   `json:"category"`
-	Location *Source  `json:"location,omitempty"`
-	Evidence []string `json:"evidence"`
+	SchemaVersion string   `json:"schemaVersion"`
+	Code          string   `json:"code"`
+	Severity      string   `json:"severity"`
+	Message       string   `json:"message"`
+	Category      string   `json:"category"`
+	Location      *Source  `json:"location,omitempty"`
+	Evidence      []string `json:"evidence"`
 }
 
 // Result is the Go contribution to the shared graph protocol.

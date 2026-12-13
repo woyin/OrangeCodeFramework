@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { workspace } from './workspace.mjs';
 import { buildBaseGraph } from '../base-graph.ts';
 
 const cli = fileURLToPath(new URL('../ocf.mjs', import.meta.url));
 
 function historicalProject(t) {
-  const workspace = mkdtempSync(fileURLToPath(new URL('.ocf-history-', import.meta.url)));
-  t.after(() => rmSync(workspace, { recursive: true, force: true }));
-  execFileSync(process.execPath, [cli, 'init', '--stack', 'view', '--dir', 'starter'], { cwd: workspace });
-  const root = join(workspace, 'starter');
+  const parent = workspace(t, 'ocf-history-');
+  execFileSync(process.execPath, [cli, 'init', '--stack', 'view', '--dir', 'starter'], { cwd: parent });
+  const root = join(parent, 'starter');
   const git = (...args) => execFileSync('git', [
     '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args,
   ], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();

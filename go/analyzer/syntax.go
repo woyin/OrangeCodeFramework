@@ -202,7 +202,7 @@ var sourcePosition = regexp.MustCompile(`^(.*):([0-9]+):([0-9]+)$`)
 
 func (g *graph) addDiagnostic(issue packages.Error) {
 	message := strings.ReplaceAll(issue.Msg, g.root+string(filepath.Separator), "")
-	item := diagnostic{Code: "OCF-GRAPH-GO-LOAD", Severity: "error", Category: "go", Message: message, Evidence: []string{"go/packages"}}
+	item := diagnostic{SchemaVersion: "1.1", Code: "OCF-GRAPH-GO-LOAD", Severity: "error", Category: "graph", Message: message, Evidence: []string{"go/packages"}}
 	if match := sourcePosition.FindStringSubmatch(issue.Pos); len(match) == 4 {
 		line, _ := strconv.Atoi(match[2])
 		column, _ := strconv.Atoi(match[3])

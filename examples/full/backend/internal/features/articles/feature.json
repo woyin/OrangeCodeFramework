@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.1",
+  "id": "articles",
+  "stack": "serve",
+  "name": "Public example articles",
+  "description": "Serve the example article over the shared API.",
+  "entrypoint": "articles.go#Register",
+  "publicSymbols": ["Register"],
+  "dependencies": [],
+  "operations": [
+    {
+      "id": "articles.list",
+      "handler": "articles.go#Register",
+      "httpOperationId": "listArticles",
+      "effects": ["read"]
+    }
+  ],
+  "rules": [],
+  "acceptance": []
+}

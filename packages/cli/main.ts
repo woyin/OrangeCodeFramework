@@ -3,7 +3,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { createProject, isStack, ScaffoldInputError } from '../create-ocf/scaffold.ts';
 import { checkConfig } from './config.ts';
 
-const usage = 'Usage: ocf init --stack view|serve|full --dir PATH | ocf doctor [--json]';
+const usage = 'Usage: ocf init --stack view|serve|full --dir PATH | ocf doctor [--json] | ocf metrics [--json] | ocf mcp [--allow-verify]';
 const schemaVersion = '1.0';
 
 type ToolStatus =
@@ -69,9 +69,36 @@ function argumentsFor<T extends NonNullable<ParseArgsConfig['options']>>(args: s
 }
 
 async function main([command, ...args]: string[]): Promise<number> {
+  if (command === 'verify') {
+    const { verifyCommand } = await import('./verify-command.ts');
+    return verifyCommand(process.cwd(), args);
+  }
+  if (command === 'dev' || command === 'build') {
+    const { runNativeCommand, NativeInputError } = await import('./native-command.ts');
+    const { stack } = argumentsFor(args, { stack: { type: 'string' } });
+    if (!isStack(stack)) throw new ScaffoldInputError('Select --stack view, serve or full');
+    try {
+      return await runNativeCommand(command, process.cwd(), stack);
+    } catch (error) {
+      if (error instanceof NativeInputError) throw new ScaffoldInputError(error.message);
+      throw error;
+    }
+  }
+  if (command === 'explain') {
+    const { explainCommand } = await import('./explain-command.ts');
+    return explainCommand(args);
+  }
   if (command && ['scan', 'generate', 'inspect', 'context', 'graph', 'impact', 'check'].includes(command)) {
     const { projectCommand } = await import('./project-command.ts');
     return projectCommand(process.cwd(), command, args);
+  }
+  if (command === 'metrics') {
+    const { metricsCommand } = await import('./metrics-command.ts');
+    return metricsCommand(process.cwd(), args);
+  }
+  if (command === 'mcp') {
+    const { mcpCommand } = await import('./mcp-command.ts');
+    return mcpCommand(process.cwd(), args);
   }
   if (command === 'doctor') return doctor(argumentsFor(args, { json: { type: 'boolean' } }).json ?? false);
   if (command !== 'init') throw new ScaffoldInputError(usage);

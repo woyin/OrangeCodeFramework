@@ -6,7 +6,8 @@ import type { ArticleSource } from "./operations";
 const props = defineProps<{ source: ArticleSource }>();
 
 type Result = Awaited<ReturnType<typeof listArticles>>;
-type State = { status: "pending" | "error" } | { status: "ready"; result: Result };
+type State =
+  { status: "pending" | "error" } | { status: "ready"; result: Result };
 
 const state = shallowRef<State>({ status: "pending" });
 const controller = new AbortController();
@@ -36,7 +37,9 @@ onUnmounted(() => controller.abort());
     </template>
     <template v-if="state.status === 'ready'">
       <ul v-if="state.result.items.length">
-        <li v-for="article in state.result.items" :key="article.id">{{ article.title }}</li>
+        <li v-for="article in state.result.items" :key="article.id">
+          {{ article.title }}
+        </li>
       </ul>
       <p v-else role="status">No articles yet.</p>
     </template>
@@ -50,7 +53,9 @@ main {
   margin-inline: auto;
   padding: 2rem 1.25rem;
   color: #17221c;
-  font: 1rem/1.5 system-ui, sans-serif;
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
 }
 
 h1 {
