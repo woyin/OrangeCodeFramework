@@ -4,11 +4,17 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/p
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import addFormats from 'ajv-formats';
+import Ajv2020 from 'ajv/dist/2020.js';
 import {
   checkContracts,
   checkExperimentReferences,
   checkOpenApi,
+  checkSchemaFixtures,
+  diagnosticExample,
+  fixtureCases,
   parseJson,
+  runRecordExample,
 } from '../check-contracts.mjs';
 
 const root = new URL('../../', import.meta.url);
@@ -18,11 +24,108 @@ const execFileAsync = promisify(execFile);
 test('checked-in drafts validate and generate types', async () => {
   const result = await checkContracts(root);
   assert.equal(result.schemaCount, 3);
+  assert.equal(result.exampleCount, 2);
+  assert.equal(result.positiveCount, 4);
+  assert.equal(result.negativeCount, 8);
   assert.equal(result.taskCount, 20);
   assert.equal(result.operationCount, 22);
   assert.match(result.types, /export interface operations/);
   assert.match(result.types, /createArticle:/);
   assert.equal((await checkContracts(root)).types, result.types);
+});
+
+function createAjv() {
+  return addFormats(new Ajv2020({ allErrors: true }));
+}
+
+function validators(schemas) {
+  const ajv = createAjv();
+  return {
+    feature: ajv.compile(schemas.feature),
+    diagnostic: ajv.compile(schemas.diagnostic),
+    run: ajv.compile(schemas.run),
+  };
+}
+
+test('v1.1 negative fixtures each reject exactly one contract rule', async () => {
+  const schemas = {
+    feature: await read('contracts/feature.schema.json'),
+    diagnostic: await read('contracts/diagnostic.schema.json'),
+    run: await read('benchmark/run.schema.json'),
+  };
+  const examples = {
+    view: await read('contracts/feature.example.json'),
+    serve: await read('contracts/feature.serve.example.json'),
+  };
+  const validate = validators(schemas);
+
+  assert.equal(validate.feature(examples.view), true);
+  assert.equal(validate.feature(examples.serve), true);
+  assert.equal(validate.diagnostic(diagnosticExample()), true);
+  assert.equal(validate.run(runRecordExample()), true);
+
+  const cases = fixtureCases(examples);
+  assert.deepEqual(cases.map(({ name }) => name), [
+    'routes on stack serve',
+    'view without entrypoint',
+    'mutually exclusive effects',
+    'malformed dependency',
+    'diagnostic without schemaVersion',
+    'architecture diagnostic without location',
+    'run record with runtime phase',
+    'run record with unsupported arm',
+  ]);
+  for (const { name, schema, value } of cases) {
+    assert.equal(validate[schema](value), false, name);
+  }
+
+  // Positive controls prove each fixture isolates the intended rule.
+  assert.equal(validate.feature({ ...examples.view, routes: [] }), true);
+  assert.equal(validate.feature({ ...examples.serve, routes: [] }), false);
+  const serviceEffects = structuredClone(examples.view);
+  serviceEffects.operations[0].effects = ['read', 'write'];
+  assert.equal(validate.feature(serviceEffects), true);
+  assert.equal(validate.diagnostic({ ...diagnosticExample(), category: 'graph' }), true);
+  assert.equal(validate.run({ ...runRecordExample(), phase: 'maintenance' }), true);
+  assert.equal(validate.run({ ...runRecordExample(), arm: 'E-no-context' }), true);
+});
+
+test('fixture checks fail loudly when a schema accepts a negative fixture', async () => {
+  const schemas = {
+    feature: await read('contracts/feature.schema.json'),
+    diagnostic: await read('contracts/diagnostic.schema.json'),
+    run: await read('benchmark/run.schema.json'),
+  };
+  const examples = {
+    view: await read('contracts/feature.example.json'),
+    serve: await read('contracts/feature.serve.example.json'),
+  };
+  assert.deepEqual(checkSchemaFixtures(createAjv(), schemas, examples), {
+    positiveCount: 4,
+    negativeCount: 8,
+  });
+  const permissive = { compile: () => () => true };
+  assert.throws(() => checkSchemaFixtures(permissive, schemas, examples), /Negative fixture accepted: routes on stack serve/u);
+});
+
+test('CLI rejects a serve example that declares routes and names the fixture', async (t) => {
+  const tempDirectory = await mkdtemp(fileURLToPath(new URL('.contract-serve-', import.meta.url)));
+  t.after(() => rm(tempDirectory, { recursive: true }));
+  const tempRoot = pathToFileURL(`${tempDirectory}/`);
+  await mkdir(new URL('scripts/', tempRoot));
+  await Promise.all([
+    cp(new URL('contracts/', root), new URL('contracts/', tempRoot), { recursive: true }),
+    cp(new URL('benchmark/', root), new URL('benchmark/', tempRoot), { recursive: true }),
+    copyFile(new URL('scripts/check-contracts.mjs', root), new URL('scripts/check-contracts.mjs', tempRoot)),
+  ]);
+  const serve = await read('contracts/feature.serve.example.json');
+  serve.routes = [{ id: 'articles.index', path: '/articles', component: 'index.ts' }];
+  await writeFile(new URL('contracts/feature.serve.example.json', tempRoot), JSON.stringify(serve));
+  await assert.rejects(checkContracts(tempRoot), /Feature serve example:/u);
+  await assert.rejects(
+    execFileAsync(process.execPath, [fileURLToPath(new URL('scripts/check-contracts.mjs', tempRoot))]),
+    { code: 1, stdout: '', stderr: /Feature serve example:/u },
+  );
 });
 
 test('duplicate JSON keys are rejected, including escaped keys', () => {
@@ -43,8 +146,8 @@ test('CLI reports validation evidence and returns exit 1 for an invalid feature 
   t.after(() => rm(tempDirectory, { recursive: true }));
   const tempRoot = pathToFileURL(`${tempDirectory}/`);
   const tempCli = new URL('scripts/check-contracts.mjs', tempRoot);
+  await mkdir(new URL('scripts/', tempRoot));
   await Promise.all([
-    mkdir(new URL('scripts/', tempRoot)),
     cp(new URL('contracts/', root), new URL('contracts/', tempRoot), { recursive: true }),
     cp(new URL('benchmark/', root), new URL('benchmark/', tempRoot), { recursive: true }),
   ]);
