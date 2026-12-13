@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rmdir, unlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -140,7 +140,7 @@ test('a loopback request timeout survives in the persisted receipt and open-loop
     '--cooldown-sec', '0.01', '--timeout-ms', '250',
   ]), 1);
   const { receiptPath, ...persisted } = result;
-  assert.equal(receiptPath, relative(root, out));
+  assert.equal(receiptPath, relative(root, out).split(sep).join('/'));
   assert.deepEqual(JSON.parse(await readFile(out, 'utf8')), persisted);
   assert.deepEqual(paths, Array(2).fill('/tenant/api/v1/public/articles?page=1&pageSize=20'));
   assert.equal(result.apiBase, `${url}/tenant/api/v1`);

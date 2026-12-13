@@ -149,7 +149,8 @@ export function loadCoverage(reportPaths, root) {
     reports.push({ path: report, status: 'loaded', mtimeMs: reportMtime });
     for (const [key, entry] of Object.entries(raw)) {
       if (!entry || !entry.statementMap) continue;
-      const rel = normalize(resolve(root, key), root);
+      // Git reports repository paths with forward slashes on every platform.
+      const rel = normalize(resolve(root, key), root).split(sep).join('/');
       const info = { report, reportMtime, entry };
       if (!candidatesByFile.has(rel)) candidatesByFile.set(rel, []);
       candidatesByFile.get(rel).push(info);

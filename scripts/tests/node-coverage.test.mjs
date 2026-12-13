@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, normalize, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { computeChangedCoverage } from '../changed-coverage.mjs';
@@ -291,7 +291,7 @@ test('parseArgs, inScope and testFilesFor keep the collector pointed at real pac
   assert.equal(inScope('benchmarks/x.mjs', ['core']), false);
   const coreTests = testFilesFor(repoRoot, 'core');
   assert.ok(coreTests.length > 0);
-  assert.ok(coreTests.every((f) => f.startsWith('tests/') && /\.test\.ts$/.test(f)));
+  assert.ok(coreTests.every((f) => normalize(f).startsWith(`tests${sep}`) && /\.test\.ts$/.test(f)));
   assert.ok(testFilesFor(repoRoot, 'create-ocf').includes(join('tests', 'scaffold-cli.test.mjs')));
   const m0Tests = testFilesFor(repoRoot, 'm0');
   assert.ok(m0Tests.includes(join('scripts', 'tests', 'node-coverage.test.mjs')));

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { projectCoverage } from '../build-coverage.mjs';
 
-const path = '/fixture/routes.ts';
+const path = resolve(import.meta.dirname, '../../.ocf/fixture/routes.ts');
 const source = 'const label = "路由🧪";\r\nexport const route = { load: () => label };\r\n';
 const start = source.indexOf('() =>');
 const functions = [

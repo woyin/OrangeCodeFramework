@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { computeChangedCoverage, loadCoverage, parseArgs, parseUnifiedDiff } from '../changed-coverage.mjs';
 
@@ -30,7 +30,7 @@ function writeReport(root, files, reportPath = join(root, 'coverage', 'coverage-
 
 test('parseArgs accepts documented flags', () => {
   const opts = parseArgs(['--root', '/tmp/x', '--min', '97', '--json']);
-  assert.equal(opts.root, '/tmp/x');
+  assert.equal(opts.root, resolve('/tmp/x'));
   assert.equal(opts.min, 97);
   assert.equal(opts.json, true);
   assert.throws(() => parseArgs(['--bogus']), /unknown argument/);
@@ -110,6 +110,8 @@ test('CLI end-to-end: staged and untracked files, measured pass', () => {
     mkdirSync(join(root, 'src'), { recursive: true });
     writeFileSync(join(root, 'src', 'a.ts'), 'one\ntwo\n');
     execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['config', '--local', 'core.autocrlf', 'false'], { cwd: root });
+    execFileSync('git', ['config', '--local', 'core.safecrlf', 'false'], { cwd: root });
     execFileSync('git', ['add', '.'], { cwd: root });
     writeFileSync(join(root, 'src', 'a.ts'), 'one\ntwo-changed\n');
     writeFileSync(join(root, 'src', 'new.ts'), 'fresh\n');

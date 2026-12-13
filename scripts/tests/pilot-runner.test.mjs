@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -72,7 +72,8 @@ for (const [arm, subpath, nextFunction] of [
       assert.match(prompt, /ocf\.mjs.*context, impact, check, or scan/);
       const frontend = join(workDir, 'frontend');
       const dep = readJSON(join(frontend, 'package.json')).dependencies['@orangecode/orangeview'];
-      assert.ok(existsSync(join(frontend, dep.slice('file:'.length), 'package.json')));
+      assert.ok(dep.startsWith('file:'));
+      assert.ok(existsSync(resolve(frontend, dep.slice('file:'.length), 'package.json')));
     }
   });
 }

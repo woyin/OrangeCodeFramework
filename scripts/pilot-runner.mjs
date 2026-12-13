@@ -112,7 +112,9 @@ function relocateArmE(dir) {
   const name = '@orangecode/orangeview';
   const oldDependency = pkg.dependencies[name];
   const oldPath = oldDependency.slice('file:'.length);
-  const newPath = relative(realpathSync(frontend), join(repo, 'packages/orangeview')).split(sep).join('/');
+  // Both sides must use the same realpath form: on Windows realpathSync can return an
+  // extended-length \\?\ prefix that relative() cannot subtract from a plain path.
+  const newPath = relative(realpathSync(frontend), realpathSync(join(repo, 'packages/orangeview'))).split(sep).join('/');
   const dependency = `file:${newPath}`;
   pkg.dependencies[name] = dependency;
   lock.packages[''].dependencies[name] = dependency;

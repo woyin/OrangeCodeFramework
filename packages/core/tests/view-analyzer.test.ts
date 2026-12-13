@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { analyzeView } from '../src/analyze-view.ts';
 
 function workspace(test: TestContext, files: Record<string, string>) {
-  const root = mkdtempSync(fileURLToPath(new URL('.view-index-', import.meta.url)));
+  const parent = fileURLToPath(new URL('../../../.ocf/', import.meta.url));
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, 'view-index-'));
   test.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [path, text] of Object.entries(files)) {
     const file = join(root, path);

@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { parse, type SFCDescriptor } from '@vue/compiler-sfc';
 import ts from 'typescript';
 import type { Analysis, Diagnostic, GraphEdge, GraphNode, Source } from './protocol.ts';
@@ -57,8 +57,10 @@ function collect(root: string, directory: string, diagnostics: Diagnostic[]): Vi
 
     const path = portablePath(root, file);
     const text = readFileSync(file, 'utf8');
+    // TypeScript uses forward slashes for source file names and module resolution probes.
+    const absolutePath = file.split(sep).join('/');
     if (!entry.name.endsWith('.vue')) {
-      files.push({ path, compilerPath: file, absolutePath: file, script: text });
+      files.push({ path, compilerPath: absolutePath, absolutePath, script: text });
       continue;
     }
     const parsed = parse(text, { filename: path, sourceMap: false });
@@ -69,7 +71,7 @@ function collect(root: string, directory: string, diagnostics: Diagnostic[]): Vi
       diagnostics.push(report('SFC', 'External SFC blocks need broader verification.', { path, line: 1, column: 1 }));
     }
     files.push({
-      path, compilerPath: join(file, '__ocf_vue.ts'), absolutePath: file, script: cleanScript(text, parsed.descriptor), vue: parsed.descriptor,
+      path, compilerPath: `${absolutePath}/__ocf_vue.ts`, absolutePath, script: cleanScript(text, parsed.descriptor), vue: parsed.descriptor,
     });
   }
   return files;
@@ -148,9 +150,9 @@ function compiler(files: ViewFile[], config: ts.CompilerOptions) {
   const vueModules = new Map(files.filter(({ vue }) => vue).map((file) => [
     file.absolutePath.replace(/\.vue$/u, '.d.vue.ts'), file,
   ]));
-  const directories = new Set(files.map(({ absolutePath }) => dirname(absolutePath)));
+  const directories = new Set(files.map(({ absolutePath }) => posix.dirname(absolutePath)));
   for (const directory of directories) {
-    const parent = dirname(directory);
+    const parent = posix.dirname(directory);
     if (parent !== directory) directories.add(parent);
   }
   const resolutionHost: ts.ModuleResolutionHost = {

@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-function runCli(command, args) {
+function runCli(command, args, { env, nodeArgs = [] } = {}) {
   const entry = fileURLToPath(new URL(`./cms-${command}.mjs`, import.meta.url));
   return new Promise((resolve, reject) => {
-    execFile(process.execPath, [entry, ...args], {
-      env: { CMS_USER_PASSWORD: 'local-fixture-only' },
+    execFile(process.execPath, [...nodeArgs, entry, ...args], {
+      env: { CMS_USER_PASSWORD: 'local-fixture-only', ...env },
       timeout: 15_000,
     }, (error, stdout, stderr) => {
       if (error && typeof error.code !== 'number') return reject(error);
@@ -130,11 +130,17 @@ test('audit-db flags a category event recorded with the article target type', as
     if (error.code !== 'EEXIST') throw error;
   });
   const workDir = await mkdtemp(join(scratch, 'cms-cli-validation-'));
-  const docker = join(workDir, 'fake-docker');
+  const windows = process.platform === 'win32';
+  const docker = windows ? 'fake-docker' : join(workDir, 'fake-docker');
+  const launcher = join(workDir, windows ? 'fake-docker.cmd' : 'fake-docker');
+  const fixture = join(workDir, 'fake-docker.cjs');
+  const preload = join(workDir, 'launch-cmd.cjs');
   t.after(async () => {
-    await unlink(docker).catch((error) => {
-      if (error.code !== 'ENOENT') throw error;
-    });
+    for (const file of [launcher, fixture, preload]) {
+      await unlink(file).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    }
     await rmdir(workDir);
   });
   const row = JSON.stringify({
@@ -144,17 +150,58 @@ test('audit-db flags a category event recorded with the article target type', as
     target_type: 'article',
     request_id: requestId,
   });
-  await writeFile(docker, `#!/bin/sh
-[ "$1" = exec ] && [ "$2" = -e ] && [ "$3" = 'PGOPTIONS=-c default_transaction_read_only=on' ] &&
-  [ "$4" = fixture-db ] && [ "$5" = psql ] && [ "\${14}" = -c ] || exit 1
-case "\${15}" in
-  "SELECT jsonb_build_object('column_name', column_name)"*'FROM information_schema.columns'*) printf '%s\\n' '{"column_name":"occurred_at"}' ;;
-  'SELECT jsonb_build_object('*"FROM audit_events WHERE target_id = '${categoryId}'::uuid"*) printf '%s\\n' '${row}' ;;
-  *) exit 1 ;;
-esac
-`, { mode: 0o700 });
+  await writeFile(fixture, `
+const assert = require('node:assert/strict');
+const args = process.env.FIXTURE_DOCKER_ARGS
+  ? JSON.parse(process.env.FIXTURE_DOCKER_ARGS)
+  : process.argv.slice(2);
+assert.deepEqual(args.slice(0, 5), [
+  'exec', '-e', 'PGOPTIONS=-c default_transaction_read_only=on', 'fixture-db', 'psql',
+]);
+assert.equal(args.length, 15);
+assert.equal(args[13], '-c');
+const sql = args[14];
+if (sql.startsWith("SELECT jsonb_build_object('column_name', column_name)") &&
+    sql.includes('FROM information_schema.columns')) {
+  console.log('{"column_name":"occurred_at"}');
+} else {
+  assert.ok(sql.startsWith('SELECT jsonb_build_object('));
+  assert.ok(sql.includes("FROM audit_events WHERE target_id = '${categoryId}'::uuid"));
+  console.log(${JSON.stringify(row)});
+}
+`);
 
-  const result = await runCli('audit-db', ['--base-url', baseUrl, '--container', 'fixture-db', '--docker', docker, '--json']);
+  const env = { FIXTURE_NODE: process.execPath };
+  const nodeArgs = [];
+  if (windows) {
+    await writeFile(launcher, '@echo off\r\n"%FIXTURE_NODE%" "%~dp0fake-docker.cjs"\r\nexit /b %errorlevel%\r\n');
+    // execFile cannot launch a batch file directly. Keep SQL out of cmd.exe's command line.
+    await writeFile(preload, `
+const childProcess = require('node:child_process');
+const { syncBuiltinESMExports } = require('node:module');
+const { execFile } = childProcess;
+childProcess.execFile = (file, args, options, callback) => {
+  if (file !== 'fake-docker') return execFile(file, args, options, callback);
+  return execFile(process.env.FIXTURE_CMD, ['/d', '/c', file], {
+    ...options,
+    cwd: process.env.PATH,
+    env: { ...process.env, FIXTURE_DOCKER_ARGS: JSON.stringify(args) },
+  }, callback);
+};
+syncBuiltinESMExports();
+`);
+    Object.assign(env, {
+      SystemRoot: process.env.SystemRoot,
+      FIXTURE_CMD: process.env.ComSpec ?? join(process.env.SystemRoot, 'System32', 'cmd.exe'),
+      PATH: workDir,
+      PATHEXT: '.CMD',
+    });
+    nodeArgs.push('--require', preload);
+  } else {
+    await writeFile(launcher, '#!/bin/sh\nexec "$FIXTURE_NODE" "$0.cjs" "$@"\n', { mode: 0o700 });
+  }
+
+  const result = await runCli('audit-db', ['--base-url', baseUrl, '--container', 'fixture-db', '--docker', docker, '--json'], { env, nodeArgs });
   const report = assertFailedCheck(result, 'AUDIT-DB.01', /^category\.create: target_type: expected "category", got "article"$/);
   assert.equal(report.timestampColumn, 'occurred_at');
 });
