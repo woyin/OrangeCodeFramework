@@ -114,8 +114,8 @@ for (const [task, expected] of Object.entries({
 }
 
 for (const arm of ['E', 'E-no-context']) {
-  test(`passes ocf check in an isolated /tmp workspace for arm ${arm}`, (t) => {
-    const { workDir, baselinePath } = prepare(temp(t, '/tmp'), arm);
+  test(`passes ocf check in an isolated workspace outside the repository for arm ${arm}`, (t) => {
+    const { workDir, baselinePath } = prepare(temp(t), arm);
     const result = spawnSync(process.execPath, [join(repo, 'packages/cli/ocf.mjs'), 'check', '--json'], {
       cwd: workDir, encoding: 'utf8',
     });

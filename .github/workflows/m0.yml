@@ -30,6 +30,11 @@ jobs:
           # -o names a directory so Windows also receives the .exe suffix the CLI expects.
           go build -mod=readonly -o ../../.ocf/bin ./cmd/orangecode-go-analyzer
       - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Cache the CMS modules for offline static analysis
+        working-directory: benchmarks/apps/arm-e/backend
+        env:
+          GOWORK: "off"
+        run: go mod download
       - run: corepack pnpm check:contracts
       - run: corepack pnpm test:m0
       - name: Verify scaffolding from the checkout
