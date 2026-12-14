@@ -34,9 +34,24 @@ export const ARMS = Object.freeze({
  * Local modules an arm compiles against. arm-e replaces
  * example.com/orangecode/orangeserve with ../../../../go/orangeserve, so that module
  * has to be frozen and extracted at the same repository-relative path.
+ *
+ * The frontend of arm-e depends on "@orangecode/orangeview" through
+ * file:../../../../packages/orangeview, and that workspace package depends on
+ * "@orangecode/core" through workspace:* (its vite plugin imports @orangecode/core/generate
+ * and @orangecode/core/manifests). Both workspace packages are therefore frozen too, and are
+ * extracted at their repository-relative paths so the file: specifier keeps resolving.
+ *
+ * kind decides how the module identity is read: "go" from go.mod, "node" from the "name"
+ * field of package.json, "files" for a plain data tree such as contracts/. Build outputs,
+ * node_modules and caches never enter these archives.
  */
 export const LINKED_MODULES = Object.freeze([
-  Object.freeze({ id: 'orangeserve', root: 'go/orangeserve', archiveName: 'linked-orangeserve.tar' }),
+  Object.freeze({ id: 'orangeserve', kind: 'go', root: 'go/orangeserve', archiveName: 'linked-orangeserve.tar' }),
+  Object.freeze({ id: 'orangeview', kind: 'node', root: 'packages/orangeview', archiveName: 'linked-orangeview.tar' }),
+  Object.freeze({ id: 'core', kind: 'node', root: 'packages/core', archiveName: 'linked-core.tar' }),
+  // packages/core/src/manifests.ts loads its validator from contracts/feature.schema.json
+  // relative to its own module URL, so the shared contracts have to travel with it.
+  Object.freeze({ id: 'contracts', kind: 'files', root: 'contracts', archiveName: 'linked-contracts.tar' }),
 ]);
 
 /** Build artifacts and tool caches never belong to a source snapshot. */
@@ -572,11 +587,46 @@ async function readCommittedBlobs(commit, roots) {
   return blobs;
 }
 
-function modulePathFrom(blobs, root) {
-  const blob = blobs.get(root + '/go.mod');
-  if (!blob) throw new RefusalError('linked module has no go.mod: ' + root);
+/** Reads the package name of a frozen workspace package; the identity recorded in the manifest. */
+function packageNameFrom(blobs, root) {
+  const blob = blobs.get(root + '/package.json');
+  if (!blob) throw new RefusalError('linked node module has no package.json: ' + root);
+  let parsed;
+  try {
+    parsed = JSON.parse(blob.data.toString('utf8'));
+  } catch (error) {
+    throw new RefusalError('linked node module has an unreadable package.json: ' + root + ' (' + error.message + ')');
+  }
+  const name = parsed?.name;
+  if (typeof name !== 'string' || name === '' || /\s/.test(name)) {
+    throw new RefusalError('linked node module has no usable package name: ' + root);
+  }
+  return name;
+}
+
+/** Detects the module kind from the frozen tree; an explicit plan kind must match it. */
+function linkedModuleKind(blobs, plan) {
+  const isGo = blobs.has(plan.root + '/go.mod');
+  const isNode = blobs.has(plan.root + '/package.json');
+  if (isGo && isNode) {
+    throw new RefusalError('linked module has both go.mod and package.json: ' + plan.root);
+  }
+  const detected = isGo ? 'go' : isNode ? 'node' : 'files';
+  if (plan.moduleKind !== undefined && plan.moduleKind !== detected) {
+    throw new RefusalError('linked module ' + plan.root + ' is declared as ' + plan.moduleKind + ' but the tree is ' + detected);
+  }
+  return detected;
+}
+
+/** The identity recorded in the manifest: the Go module path or the npm package name. */
+function moduleIdentityFrom(blobs, plan) {
+  const kind = linkedModuleKind(blobs, plan);
+  if (kind === 'node') return packageNameFrom(blobs, plan.root);
+  // A plain data tree has no declared identity of its own, so its path is its identity.
+  if (kind === 'files') return plan.root;
+  const blob = blobs.get(plan.root + '/go.mod');
   const match = /^module\s+(\S+)\s*$/m.exec(blob.data.toString('utf8'));
-  if (!match) throw new RefusalError('cannot read the module path of ' + root);
+  if (!match) throw new RefusalError('cannot read the module path of ' + plan.root);
   return match[1];
 }
 
@@ -600,7 +650,7 @@ function buildPackage(plan, blobs) {
   return {
     kind: plan.kind,
     label: plan.label,
-    module: plan.kind === 'linked' ? modulePathFrom(blobs, plan.root) : undefined,
+    module: plan.kind === 'linked' ? moduleIdentityFrom(blobs, plan) : undefined,
     root: plan.root,
     archiveName: plan.archiveName,
     files,
@@ -626,6 +676,7 @@ export function snapshotPlans() {
     ...LINKED_MODULES.map((module) => ({
       kind: 'linked',
       module: module.id,
+      moduleKind: module.kind,
       root: module.root,
       archiveName: module.archiveName,
     })),
