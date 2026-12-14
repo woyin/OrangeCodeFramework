@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import addFormats from 'ajv-formats';
 import Ajv2020 from 'ajv/dist/2020.js';
 
+import { executePilot, executeRun, prepare as prepareRun, runDescriptor } from '../pilot-runner.mjs';
+
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const cli = (...args) => execFileSync(process.execPath, [join(repo, 'scripts/pilot-runner.mjs'), ...args], { cwd: tmpdir(), encoding: 'utf8' });
 const read = (path) => readFileSync(path, 'utf8');
@@ -133,6 +135,72 @@ for (const arm of ['E', 'E-no-context']) {
     assert.ok(Object.keys(readJSON(baselinePath).files).every((path) => !path.startsWith(`${vendor}/`)));
   });
 }
+
+test('executes an explicit run descriptor with a fake drive without a matrix lookup', async () => {
+  const run = {
+    runId: 'stage2-E2-E-T05-1', arm: 'E', taskId: 'T05', repetition: 1, seed: 20261209,
+  };
+  assert.deepEqual(runDescriptor({ ...run, experiment: 'E2', limits: { wallSeconds: 1 } }), run);
+  const seen = [];
+  const result = await executeRun(run, async (descriptor, budget) => {
+    seen.push(descriptor);
+    assert.equal(typeof budget.request, 'function');
+    assert.equal(typeof budget.tool, 'function');
+    const value = await budget.request(
+      { maxInputTokens: 10, maxOutputTokens: 10 },
+      async ({ maxOutputTokens, signal }) => {
+        assert.equal(maxOutputTokens, 10);
+        assert.ok(signal instanceof AbortSignal);
+        return { inputTokens: 4, outputTokens: 3, value: 'ok' };
+      },
+    );
+    assert.equal(value, 'ok');
+    return { text: 'done' };
+  });
+  assert.deepEqual(seen, [run]);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.inputTokens, 4);
+  assert.equal(result.outputTokens, 3);
+  assert.equal(result.value.text, 'done');
+});
+
+test('pilot matrix entry still resolves frozen runs and rejects unknown ids', async () => {
+  const runs = JSON.parse(cli('list-matrix', '--json'));
+  const run = runs.find(({ runId }) => runId === 'pilot-B-T06-1');
+  let seen = null;
+  const outcome = await executePilot('pilot-B-T06-1', async (descriptor) => {
+    seen = descriptor;
+    return 'unused';
+  });
+  assert.deepEqual(seen, run);
+  assert.equal(outcome.status, 'completed');
+  await assert.rejects(executePilot('pilot-Z-T06-1', async () => 'never'), /Unknown run ID: pilot-Z-T06-1/);
+});
+
+test('prepare fails closed for an unknown task or missing source with a reproduce command', (t) => {
+  const root = temp(t);
+  const run = {
+    runId: 'stage2-E2-E-T99-1', arm: 'E', taskId: 'T99', repetition: 1, seed: 20261209,
+  };
+  const unknownTask = join(root, 'unknown-task');
+  assert.throws(() => prepareRun(run, plan, 'plan-hash', unknownTask), (error) => {
+    assert.match(error.message, /Missing task definition: T99/);
+    assert.match(error.message, /reproduce: node scripts\/pilot-runner\.mjs prepare-run --run-id "stage2-E2-E-T99-1" --out-dir /);
+    return true;
+  });
+  assert.equal(existsSync(unknownTask), false);
+  assert.equal(existsSync(`${unknownTask}.pilot-baseline.json`), false);
+  assert.equal(existsSync(`${unknownTask}.prompt.txt`), false);
+
+  const unknownArm = join(root, 'unknown-arm');
+  assert.throws(() => prepareRun({ ...run, runId: 'stage2-E2-Z-T01-1', arm: 'Z', taskId: 'T01' }, plan, 'plan-hash', unknownArm),
+    (error) => {
+      assert.match(error.message, /Unknown arm for workspace preparation: Z/);
+      assert.match(error.message, /reproduce: node scripts\/pilot-runner\.mjs prepare-run /);
+      return true;
+    });
+  assert.equal(existsSync(unknownArm), false);
+});
 
 test('records actual changes and missing usage in a schema-valid v1.1 trace', (t) => {
   const root = temp(t);

@@ -28,7 +28,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { runPilotBudgeted } from '../../scripts/pilot-budget.mjs';
-import { runLivePilot, validateProvider } from '../../scripts/pilot-live.mjs';
+import { runLiveDescriptor, validateProvider } from '../../scripts/pilot-live.mjs';
 import { PROVIDER_FREEZE_KIND, planStage2 } from './stage2-plan.mjs';
 import {
   BUDGET_APPROVAL_KIND,
@@ -633,16 +633,28 @@ export async function runStage2(options) {
 }
 
 /**
- * Derive the pilot run id a Stage-2 cell executes.
+ * Derive the stable run id a Stage-2 cell executes from its plan cell id.
  *
- * A plan cell may carry an explicit run id; otherwise the frozen arm/task/repetition triple maps to the
- * same id the live pilot uses, so the cell receipt and the live evidence name one run.
+ * The id depends only on the frozen plan cell id, never on a pilot matrix lookup, so E1/E2/E3 cells
+ * outside the pilot matrix keep a reproducible run identity.
  */
 export function runIdForCell(cell) {
-  if (cell !== null && typeof cell === 'object' && typeof cell.runId === 'string' && cell.runId.length > 0) {
-    return cell.runId;
+  if (cell === null || typeof cell !== 'object' || typeof cell.cellId !== 'string' || cell.cellId.length === 0) {
+    throw new Stage2RunError('cell must carry a non-empty cellId to derive a run id');
   }
-  return 'pilot-' + cell.arm + '-' + cell.taskId + '-' + cell.repetition;
+  return cell.cellId;
+}
+
+/** Explicit run descriptor for one cell: arm, task and repetition come from the plan cell itself. */
+export function runDescriptorForCell(cell) {
+  const descriptor = {
+    runId: runIdForCell(cell),
+    arm: cell.arm,
+    taskId: cell.taskId,
+    repetition: cell.repetition,
+  };
+  if (Number.isSafeInteger(cell.seed)) descriptor.seed = cell.seed;
+  return descriptor;
 }
 
 /** Find one cell in the supplied plan and refuse a missing or duplicated id. */
@@ -702,20 +714,24 @@ const displayPath = (root, path) => {
 };
 
 /**
- * Execute one Stage-2 cell through the controlled live pilot entry and build its receipt.
+ * Execute one Stage-2 cell through the explicit live descriptor entry and build its receipt.
  *
- * runLivePilot owns the workspace preparation, the frozen pilot budget gate and the provider session, so
- * this path cannot spend outside a verified entry. A provider refusal or error is recorded in the
- * receipt and returned to the caller: the run is never retried and the error is never discarded.
+ * runLiveDescriptor owns the workspace preparation, the frozen cell budget gate and the provider
+ * session without a pilot matrix lookup, so this path cannot spend outside a verified entry. A
+ * provider refusal or error is recorded in the receipt and returned to the caller: the run is never
+ * retried and the error is never discarded.
  */
 export async function executeStage2SingleCell({ root = repo, plan, cell, provider, outDir }) {
-  const runId = runIdForCell(cell);
+  const descriptor = runDescriptorForCell(cell);
+  const runId = descriptor.runId;
   const liveDir = join(outDir, 'live', cell.cellId);
   let summary = null;
   let caught = null;
   const live = { summaryPath: null, recordPath: null, evalPath: null };
   try {
-    const outcome = await runLivePilot(runId, { provider, outDir: liveDir });
+    const outcome = await runLiveDescriptor(descriptor, {
+      provider, outDir: liveDir, limits: cell.limits,
+    });
     summary = outcome.summary;
     live.summaryPath = displayPath(root, outcome.summaryPath);
     live.recordPath = displayPath(root, outcome.recordPath);

@@ -258,11 +258,19 @@ function executeArgs(fixture, {
   ];
 }
 
-/** A cell whose arm/task/repetition maps onto a frozen pilot run id. */
+/** A cell whose arm/task/repetition happens to resemble a frozen pilot run. */
 function pilotMappedCell(frozenPlan) {
   const cell = frozenPlan.cells.find((candidate) => candidate.arm === 'B'
     && candidate.taskId === 'T06' && candidate.repetition === 1);
   assert.ok(cell, 'fixture plan must contain the B/T06/1 cell');
+  return cell;
+}
+
+/** A Stage-2 cell outside the pilot matrix, identified by its plan experiment and combination. */
+function nonPilotCell(frozenPlan, experiment, arm, taskId) {
+  const cell = frozenPlan.cells.find((candidate) => candidate.experiment === experiment
+    && candidate.arm === arm && candidate.taskId === taskId && candidate.repetition === 1);
+  assert.ok(cell, `fixture plan must contain the ${experiment}/${arm}/${taskId}/1 cell`);
   return cell;
 }
 
@@ -659,7 +667,7 @@ test('execute --dry-run checks the gates and cell without importing or running t
   assert.equal(written.providerLoaded, false);
   assert.equal(written.modelCalls, 0);
   assert.equal(written.cell.cellId, cell.cellId);
-  assert.equal(written.cell.runId, 'pilot-B-T06-1');
+  assert.equal(written.cell.runId, cell.cellId);
   assert.deepEqual(written.blockers, []);
   assert.deepEqual(written.gates.map((gate) => [gate.gate, gate.ok]), [
     ['d2-manifest', true],
@@ -734,7 +742,7 @@ test('execute runs one gated cell through the injected provider and writes a cel
   const receipt = JSON.parse(readFileSync(join(out, 'receipt.json'), 'utf8'));
   assert.equal(receipt.planId, frozenPlan.planId);
   assert.equal(receipt.cellId, cell.cellId);
-  assert.equal(receipt.runId, 'pilot-B-T06-1');
+  assert.equal(receipt.runId, cell.cellId);
   assert.equal(receipt.status, 'completed');
   assert.equal(receipt.provider.model, 'fake/model-1');
   assert.equal(receipt.provider.provider, 'test-host');
@@ -743,6 +751,93 @@ test('execute runs one gated cell through the injected provider and writes a cel
   assert.equal(typeof receipt.usage.toolCalls, 'number');
   assert.ok(receipt.live.summaryPath !== null);
   assert.equal(existsSync(join(repo, receipt.live.summaryPath)), true);
+  const calls = readFileSync(provider.logPath, 'utf8').trim().split('\n');
+  assert.deepEqual(calls, ['import', 'run']);
+});
+
+test('execute --dry-run accepts non-pilot E2 and E3 cells with a stable cell-derived run id', (t) => {
+  const fixture = freeze(t);
+  const provider = executeProviderModule(fixture);
+  const freezePath = providerFreeze(fixture);
+  const frozenPlan = plan(fixture, freezePath);
+  const planPath = writePlan(fixture, frozenPlan);
+  const qualification = qualificationRecord(fixture);
+  const approval = approvalRecord(fixture, () => {}, frozenPlan);
+  for (const [experiment, arm, taskId] of [['E2', 'E', 'T05'], ['E3', 'E-no-context', 'T13']]) {
+    const cell = nonPilotCell(frozenPlan, experiment, arm, taskId);
+    const out = join(fixture.dir, 'execute-dry-' + cell.cellId);
+    const result = cli(executeArgs(fixture, {
+      planPath,
+      cellId: cell.cellId,
+      qualification,
+      approval,
+      providerFreezePath: freezePath,
+      provider: provider.path,
+      out,
+      dryRun: true,
+    }));
+    assert.equal(result.status, 0, result.stdout);
+    const written = JSON.parse(readFileSync(join(out, 'dry-run.json'), 'utf8'));
+    assert.equal(written.mode, 'execute');
+    assert.equal(written.ready, true);
+    assert.equal(written.providerLoaded, false);
+    assert.equal(written.modelCalls, 0);
+    assert.deepEqual(written.cell, {
+      cellId: cell.cellId,
+      experiment,
+      arm,
+      taskId,
+      repetition: cell.repetition,
+      runId: cell.cellId,
+    });
+    assert.deepEqual(written.blockers, []);
+  }
+  assert.equal(existsSync(provider.logPath), false, 'a dry run must not import or run the provider');
+});
+
+test('execute runs a non-pilot E3 cell through the explicit descriptor path and writes a receipt', (t) => {
+  const fixture = freeze(t);
+  const provider = executeProviderModule(fixture);
+  const freezePath = providerFreeze(fixture);
+  const frozenPlan = plan(fixture, freezePath);
+  const planPath = writePlan(fixture, frozenPlan);
+  const cell = nonPilotCell(frozenPlan, 'E3', 'E-no-context', 'T13');
+  const out = join(fixture.dir, 'execute-non-pilot');
+  const result = cli(executeArgs(fixture, {
+    planPath,
+    cellId: cell.cellId,
+    qualification: qualificationRecord(fixture),
+    approval: approvalRecord(fixture, () => {}, frozenPlan),
+    providerFreezePath: freezePath,
+    provider: provider.path,
+    out,
+  }));
+  assert.equal(result.status, 0, result.stdout);
+  const receipt = JSON.parse(readFileSync(join(out, 'receipt.json'), 'utf8'));
+  assert.equal(receipt.schemaVersion, '1.0');
+  assert.equal(receipt.kind, 'stage2-cell-receipt');
+  assert.equal(receipt.planId, frozenPlan.planId);
+  assert.equal(receipt.cellId, cell.cellId);
+  assert.equal(receipt.runId, cell.cellId);
+  assert.equal(receipt.experiment, 'E3');
+  assert.equal(receipt.arm, 'E-no-context');
+  assert.equal(receipt.taskId, 'T13');
+  assert.equal(receipt.repetition, cell.repetition);
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.provider.model, 'fake/model-1');
+  assert.equal(receipt.provider.provider, 'test-host');
+  assert.equal(typeof receipt.usage.inputTokens, 'number');
+  assert.equal(typeof receipt.usage.outputTokens, 'number');
+  assert.equal(typeof receipt.usage.toolCalls, 'number');
+  assert.ok(receipt.live.summaryPath !== null);
+  assert.ok(receipt.live.recordPath !== null);
+  assert.equal(existsSync(join(repo, receipt.live.summaryPath)), true);
+  assert.equal(existsSync(join(repo, receipt.live.recordPath)), true);
+  const record = JSON.parse(readFileSync(join(repo, receipt.live.recordPath), 'utf8'));
+  assert.equal(record.runId, cell.cellId);
+  assert.equal(record.taskId, 'T13');
+  assert.equal(record.arm, 'E-no-context');
+  assert.equal(record.repetition, cell.repetition);
   const calls = readFileSync(provider.logPath, 'utf8').trim().split('\n');
   assert.deepEqual(calls, ['import', 'run']);
 });

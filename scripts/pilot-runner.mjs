@@ -31,6 +31,56 @@ const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const readJSON = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const hash = (content) => createHash('sha256').update(content).digest('hex');
 const baselinePath = (dir) => `${dir}.pilot-baseline.json`;
+const defaultTasksFile = join(repo, 'benchmark/tasks.json');
+const armSources = Object.freeze({ B: 'arm-b', E: 'arm-e', 'E-no-context': 'arm-e' });
+const ocfCli = `node ${JSON.stringify(join(repo, 'packages/cli/ocf.mjs'))}`;
+const armInstructions = Object.freeze({
+  B: 'Use the standard Vue and Go workspace. Use conventional search, language servers, and native build and test tools. Do not use OCF tools.',
+  E: `Use the OCF workspace. You may use conventional tools and ${ocfCli} with context, impact, check, or scan.`,
+  'E-no-context': `Use the OCF workspace. You may use conventional tools and ${ocfCli} with check or scan. Do not invoke ocf context, ocf inspect, ocf graph, ocf impact, or ocf mcp.`,
+});
+
+const reproducePrepare = (run, outDir) => 'node scripts/pilot-runner.mjs prepare-run'
+  + ' --run-id ' + JSON.stringify(typeof run?.runId === 'string' && run.runId ? run.runId : '<run-id>')
+  + ' --out-dir ' + JSON.stringify(outDir ?? '<out-dir>');
+
+function prepareError(message, run, outDir) {
+  return new Error(`${message}; reproduce: ${reproducePrepare(run, outDir)}`);
+}
+
+/**
+ * Validate an explicit run descriptor.
+ *
+ * A descriptor carries exactly the run identity a prompt, workspace baseline and record need. It is
+ * independent of the pilot matrix: callers may execute a Stage-2 cell that never appears in that
+ * matrix without synthesizing a pilot run id.
+ */
+export function runDescriptor(run) {
+  if (run === null || typeof run !== 'object' || Array.isArray(run)) {
+    throw new Error('Run descriptor must be an object');
+  }
+  const text = (value, label) => {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new Error('Run descriptor ' + label + ' must be a non-empty string');
+    }
+    return value;
+  };
+  // A plan cell may be passed directly: its cellId is the stable run id derived from the plan.
+  const descriptor = {
+    runId: text(run.runId === undefined ? run.cellId : run.runId, 'runId'),
+    arm: text(run.arm, 'arm'),
+    taskId: text(run.taskId, 'taskId'),
+    repetition: run.repetition,
+  };
+  if (!Number.isSafeInteger(descriptor.repetition) || descriptor.repetition < 1) {
+    throw new Error('Run descriptor repetition must be a positive integer');
+  }
+  if (run.seed !== undefined) {
+    if (!Number.isSafeInteger(run.seed)) throw new Error('Run descriptor seed must be an integer');
+    descriptor.seed = run.seed;
+  }
+  return descriptor;
+}
 
 export function matrix(plan) {
   const { arms, taskIds, repetitionsPerArmTask } = plan.pilot;
@@ -47,12 +97,29 @@ export function matrix(plan) {
     .map(({ run }) => run);
 }
 
+/**
+ * Run an explicit run descriptor against frozen limits without consulting the pilot matrix.
+ *
+ * The plan is read only for default limits when the caller (such as a Stage-2 cell) does not supply
+ * its own frozen cell ceilings. No matrix lookup happens here.
+ */
+export async function executeRun(run, drive, options = {}) {
+  if (typeof drive !== 'function') throw new Error('executeRun requires a drive function');
+  const descriptor = runDescriptor(run);
+  const plan = options.plan ?? readJSON(planPath);
+  const limits = options.limits ?? plan.pilot;
+  if (limits === null || typeof limits !== 'object' || Array.isArray(limits)) {
+    throw new Error('No frozen budget limits were supplied for an explicit run');
+  }
+  return runPilotBudgeted(limits, (budget) => drive(descriptor, budget));
+}
+
 /** Run an approved external driver against the frozen pilot limits. */
 export async function executePilot(runId, drive) {
   const plan = readJSON(planPath);
   const run = matrix(plan).find((candidate) => candidate.runId === runId);
   if (!run) throw new Error(`Unknown run ID: ${runId}`);
-  return runPilotBudgeted(plan.pilot, (budget) => drive(run, budget));
+  return executeRun(run, drive, { plan, limits: plan.pilot });
 }
 
 function replaceOnce(text, pattern, replacement, path) {
@@ -151,45 +218,79 @@ function snapshot(dir, prefix = '') {
   return files;
 }
 
-function promptFor(run, plan) {
-  const task = readJSON(join(repo, 'benchmark/tasks.json')).find(({ id }) => id === run.taskId);
-  if (!task) throw new Error(`Missing task definition: ${run.taskId}`);
-  const cli = `node ${JSON.stringify(join(repo, 'packages/cli/ocf.mjs'))}`;
-  const instructions = {
-    B: 'Use the standard Vue and Go workspace. Use conventional search, language servers, and native build and test tools. Do not use OCF tools.',
-    E: `Use the OCF workspace. You may use conventional tools and ${cli} with context, impact, check, or scan.`,
-    'E-no-context': `Use the OCF workspace. You may use conventional tools and ${cli} with check or scan. Do not invoke ocf context, ocf inspect, ocf graph, ocf impact, or ocf mcp.`,
-  };
+function promptFor(run, plan, limits, outDir) {
+  const fail = (message) => { throw prepareError(message, run, outDir); };
+  const instruction = armInstructions[run.arm];
+  if (instruction === undefined) fail(`Unknown arm prompt: ${run.arm}`);
+  const declared = plan !== null && typeof plan === 'object' && typeof plan.source?.taskSet?.path === 'string'
+    ? plan.source.taskSet.path
+    : null;
+  const tasksFile = declared === null ? defaultTasksFile : resolve(repo, declared);
+  const rel = relative(repo, tasksFile);
+  if (rel === '' || rel.startsWith('..')) fail(`Task set path is outside the repository: ${declared}`);
+  let records;
+  try {
+    const parsed = readJSON(tasksFile);
+    records = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.tasks) ? parsed.tasks : null);
+  } catch (error) {
+    fail(`Cannot read task set ${rel || tasksFile}: ${error.message}`);
+  }
+  if (records === null) fail(`Task set ${rel || tasksFile} must be a JSON array of task records`);
+  const task = records.find(({ id }) => id === run.taskId);
+  if (!task) fail(`Missing task definition: ${run.taskId}`);
+  if (typeof task.title !== 'string' || !task.title.trim()
+    || typeof task.publicRequirement !== 'string' || !task.publicRequirement.trim()) {
+    fail(`Task ${run.taskId} has no frozen prompt (title and publicRequirement are required)`);
+  }
+  const effectiveLimits = limits ?? plan?.pilot;
+  if (effectiveLimits === null || typeof effectiveLimits !== 'object'
+    || typeof effectiveLimits.wallSeconds !== 'number'
+    || typeof effectiveLimits.tokenCeiling !== 'number'
+    || typeof effectiveLimits.toolCallCeiling !== 'number') {
+    fail('No frozen run limits are available to assemble the prompt');
+  }
   const requirement = task.id === 'T06'
     ? `${task.publicRequirement}\nThe existing OpenAPI article update endpoint is PUT /api/v1/articles/{id} with If-Match.`
     : taskContracts[task.id] ?? task.publicRequirement;
   return [
-    `${task.id} — ${task.title}`, requirement, instructions[run.arm],
+    `${task.id} — ${task.title}`, requirement, instruction,
     'Edit only the prepared workspace. Preserve existing behavior outside this task and verify your changes with relevant tests.',
-    `Limits: ${plan.pilot.wallSeconds} seconds, ${plan.pilot.tokenCeiling} tokens, ${plan.pilot.toolCallCeiling} tool calls.`,
+    `Limits: ${effectiveLimits.wallSeconds} seconds, ${effectiveLimits.tokenCeiling} tokens, ${effectiveLimits.toolCallCeiling} tool calls.`,
   ].join('\n\n') + '\n';
 }
 
-export function prepare(run, plan, planHash, outDir) {
+export function prepare(run, plan, planHash, outDir, options = {}) {
+  const descriptor = runDescriptor(run);
+  if (descriptor.seed === undefined && Number.isSafeInteger(plan?.randomizationSeed)) {
+    descriptor.seed = plan.randomizationSeed;
+  }
   const dir = resolve(outDir);
-  const source = join(repo, 'benchmarks/apps', run.arm === 'B' ? 'arm-b' : 'arm-e');
-  const prompt = promptFor(run, plan);
+  const limits = options.limits ?? plan?.pilot;
   const promptPath = `${dir}.prompt.txt`;
   const baseline = baselinePath(dir);
   const made = [];
-  mkdirSync(dirname(dir), { recursive: true });
-  mkdirSync(dir);
+  let createdDir = false;
   try {
+    const sourceName = armSources[descriptor.arm];
+    if (sourceName === undefined) throw new Error(`Unknown arm for workspace preparation: ${descriptor.arm}`);
+    const source = join(repo, 'benchmarks/apps', sourceName);
+    if (!lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`Missing workspace source: benchmarks/apps/${sourceName}`);
+    }
+    const prompt = promptFor(descriptor, plan, limits, dir);
+    mkdirSync(dirname(dir), { recursive: true });
+    mkdirSync(dir);
+    createdDir = true;
     for (const name of readdirSync(source)) {
       cpSync(join(source, name), join(dir, name), {
         recursive: true, force: false, errorOnExist: true,
         filter: (path) => !excluded.has(basename(path)) && !lstatSync(path).isSymbolicLink(),
       });
     }
-    if (run.arm !== 'B') relocateArmE(dir);
-    if (run.taskId === 'T06') injectLostUpdate(dir, run.arm);
+    if (descriptor.arm !== 'B') relocateArmE(dir);
+    if (descriptor.taskId === 'T06') injectLostUpdate(dir, descriptor.arm);
     for (const [path, content] of [
-      [baseline, json({ run, planHash, files: Object.fromEntries(snapshot(dir)) })],
+      [baseline, json({ run: descriptor, planHash, files: Object.fromEntries(snapshot(dir)) })],
       [promptPath, prompt],
     ]) {
       writeFileSync(path, content, { flag: 'wx' });
@@ -197,10 +298,11 @@ export function prepare(run, plan, planHash, outDir) {
     }
   } catch (error) {
     for (const path of made) rmSync(path);
-    rmSync(dir, { recursive: true });
-    throw error;
+    if (createdDir) rmSync(dir, { recursive: true, force: true });
+    if (String(error.message).includes('reproduce:')) throw error;
+    throw prepareError(error.message, descriptor, dir);
   }
-  return { ...run, workDir: dir, baselinePath: baseline, promptPath };
+  return { ...descriptor, workDir: dir, baselinePath: baseline, promptPath };
 }
 
 function changes(before, after) {
@@ -232,12 +334,15 @@ function subCountOption(options, key, parentKey, parent) {
 }
 
 export function recordRun(run, limits, options) {
-  if (run.arm !== options.arm || run.taskId !== options.task || run.repetition !== numberOption(options, 'rep')) {
+  const descriptor = runDescriptor(run);
+  if (!Number.isSafeInteger(descriptor.seed)) throw new Error('Run descriptor requires an integer seed for a record');
+  if (descriptor.arm !== options.arm || descriptor.taskId !== options.task
+    || descriptor.repetition !== numberOption(options, 'rep')) {
     throw new Error('--arm, --task and --rep must match the run ID');
   }
   const dir = resolve(options['work-dir']);
   const baseline = readJSON(baselinePath(dir));
-  if (baseline.run.runId !== run.runId) throw new Error('Workspace baseline belongs to a different run');
+  if (baseline.run.runId !== descriptor.runId) throw new Error('Workspace baseline belongs to a different run');
   const count = changes(baseline.files, Object.fromEntries(snapshot(dir)));
   const reportPath = resolve(options['eval-json']);
   const report = readJSON(reportPath);
@@ -258,7 +363,7 @@ export function recordRun(run, limits, options) {
   const status = exceeded.length === 0 ? report.status : exceeded[0] === 'wall time' ? 'timeout' : 'budget_exhausted';
   const notes = report.notes ?? 'When evaluation timestamps are absent, endAt is record time and startAt is derived from wall time.';
   const result = {
-    schemaVersion: '1.1', experimentId: report.experimentId ?? 'stage-1-pilot', ...run,
+    schemaVersion: '1.1', experimentId: report.experimentId ?? 'stage-1-pilot', ...descriptor,
     phase: 'pilot', model: options.model, harness: report.harness ?? 'pilot-runner',
     frameworkCommit: report.frameworkCommit ?? 'unknown', starterCommit: report.starterCommit ?? 'unknown',
     evaluatorCommit: report.evaluatorCommit ?? 'unknown', planHash: baseline.planHash,
@@ -279,7 +384,7 @@ export function recordRun(run, limits, options) {
       missingReason: inputTokens === null || outputTokens === null ? 'Token counts not supplied' : null,
     },
     toolCalls, repairIterations: report.repairIterations ?? null,
-    manifestFilesChanged: run.arm === 'B' && count.manifest === 0 ? null : count.manifest,
+    manifestFilesChanged: descriptor.arm === 'B' && count.manifest === 0 ? null : count.manifest,
     manifestRepairIterations: report.manifestRepairIterations ?? null,
     contextBytes: report.contextBytes ?? null, authoredFilesChanged: count.authored,
     generatedFilesChanged: count.generated, authoredLinesChanged: null,

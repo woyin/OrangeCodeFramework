@@ -7,7 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { executePilot, matrix, planPath, prepare, recordRun } from './pilot-runner.mjs';
+import { executeRun, matrix, planPath, prepare, recordRun, runDescriptor } from './pilot-runner.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 // Live evidence never lands in the frozen scored trees.
@@ -17,7 +17,7 @@ const providerKeys = new Set([
   'providerId', 'provider', 'model', 'maxInputTokens', 'maxOutputTokens',
   'promptOverheadTokens', 'run',
 ]);
-const optionKeys = new Set(['provider', 'outDir']);
+const optionKeys = new Set(['provider', 'outDir', 'limits']);
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
 
 /** A refusal is an authorization or verification failure, never a provider result. */
@@ -277,7 +277,7 @@ function writeEvaluation(root, { run, provider, status, reason }) {
   return path;
 }
 
-function recordLiveRun({ run, plan, prepared, provider, root, status, reason, wallMs, usage }) {
+function recordLiveRun({ run, prepared, provider, root, status, reason, wallMs, usage, limits }) {
   const reportPath = writeEvaluation(root, { run, provider, status, reason });
   const options = {
     'run-id': run.runId,
@@ -297,7 +297,7 @@ function recordLiveRun({ run, plan, prepared, provider, root, status, reason, wa
     ...(usage.reasoningTokens === null ? {} : { 'reasoning-tokens': String(usage.reasoningTokens) }),
   };
   // recordRun already writes the verified cached-input and reasoning splits.
-  const recorded = recordRun(run, plan.pilot, options);
+  const recorded = recordRun(run, limits, options);
   return { recordPath: recorded.out, record: recorded.record, evalPath: reportPath };
 }
 
@@ -305,18 +305,22 @@ function recordLiveRun({ run, plan, prepared, provider, root, status, reason, wa
  * Prepare one frozen run, drive it through the injected provider, and record
  * both successful and failed outcomes.
  */
-export async function runLivePilot(runId, options = {}) {
-  checkKeys(options, optionKeys, 'Live options');
-  const provider = validateProvider(options.provider);
+function resolveLiveContext(options) {
   const planSource = readFileSync(planPath, 'utf8');
   const plan = JSON.parse(planSource);
-  const run = matrix(plan).find((candidate) => candidate.runId === runId);
-  if (!run) throw new Error('Unknown run ID: ' + runId);
+  const limits = options.limits ?? plan.pilot;
+  if (limits === null || typeof limits !== 'object' || Array.isArray(limits)) {
+    refuse('Live run limits must be an object');
+  }
+  return { planSource, plan, limits };
+}
+
+async function runLiveRun(run, options, { planSource, plan, limits, provider }) {
   const root = liveWorkspace(options.outDir);
   let prepared;
   try {
     prepared = prepare(run, plan, createHash('sha256').update(planSource).digest('hex'),
-      join(root, 'workspace'));
+      join(root, 'workspace'), { limits });
   } catch (error) {
     // A refused preparation must not leave a half-created live evidence root.
     rmSync(root, { recursive: true, force: true });
@@ -329,7 +333,7 @@ export async function runLivePilot(runId, options = {}) {
   const started = performance.now();
   let outcome;
   try {
-    outcome = await executePilot(runId, (_frozen, budget) => {
+    outcome = await executeRun(run, (_descriptor, budget) => {
       // One driver invocation means one provider run: no extra model request.
       if (startedRun) refuse('A live run may start the provider only once');
       startedRun = true;
@@ -338,9 +342,9 @@ export async function runLivePilot(runId, options = {}) {
         prompt,
         workDir: prepared.workDir,
         maxOutputTokens: provider.maxOutputTokens,
-        toolCallCeiling: plan.pilot.toolCallCeiling,
+        toolCallCeiling: limits.toolCallCeiling,
       });
-    });
+    }, { plan, limits });
   } catch (error) {
     const wallMs = Math.round(performance.now() - started);
     const usage = session === null
@@ -351,7 +355,7 @@ export async function runLivePilot(runId, options = {}) {
       : session.usage();
     const summary = {
       schemaVersion: 1,
-      runId,
+      runId: run.runId,
       providerId: provider.providerId,
       provider: provider.provider,
       model: provider.model,
@@ -368,7 +372,8 @@ export async function runLivePilot(runId, options = {}) {
     const summaryPath = join(root, 'run-live.json');
     writeFileSync(summaryPath, json(summary));
     const recorded = recordLiveRun({
-      run, plan, prepared, provider, root, status: 'infrastructure_error', reason: error.message, wallMs, usage,
+      run, prepared, provider, root, status: 'infrastructure_error', reason: error.message,
+      wallMs, usage, limits,
     });
     error.summaryPath = summaryPath;
     error.recordPath = recorded.recordPath;
@@ -383,7 +388,7 @@ export async function runLivePilot(runId, options = {}) {
   const value = outcome.status === 'completed' ? outcome.value : null;
   const summary = {
     schemaVersion: 1,
-    runId,
+    runId: run.runId,
     providerId: provider.providerId,
     provider: provider.provider,
     model: provider.model,
@@ -402,7 +407,8 @@ export async function runLivePilot(runId, options = {}) {
   const summaryPath = join(root, 'run-live.json');
   writeFileSync(summaryPath, json(summary));
   const recorded = recordLiveRun({
-    run, plan, prepared, provider, root, status: outcome.status, reason: outcome.reason, wallMs: outcome.wallMs, usage,
+    run, prepared, provider, root, status: outcome.status, reason: outcome.reason,
+    wallMs: outcome.wallMs, usage, limits,
   });
   return {
     summary,
@@ -411,6 +417,34 @@ export async function runLivePilot(runId, options = {}) {
     record: recorded.record,
     evalPath: recorded.evalPath,
   };
+}
+
+/**
+ * Prepare and drive one explicit run descriptor without a pilot matrix lookup.
+ *
+ * Stage-2 cells outside the pilot matrix use this entry. The caller may supply the frozen cell
+ * ceilings; otherwise the frozen pilot limits remain the default. Provider state is still
+ * code-injected only.
+ */
+export async function runLiveDescriptor(run, options = {}) {
+  checkKeys(options, optionKeys, 'Live options');
+  const provider = validateProvider(options.provider);
+  const context = resolveLiveContext(options);
+  const descriptor = runDescriptor(run);
+  if (descriptor.seed === undefined && Number.isSafeInteger(context.plan.randomizationSeed)) {
+    descriptor.seed = context.plan.randomizationSeed;
+  }
+  return runLiveRun(descriptor, options, { ...context, provider });
+}
+
+/** Matrix entry point: resolve a frozen pilot run id and delegate to the explicit descriptor path. */
+export async function runLivePilot(runId, options = {}) {
+  checkKeys(options, optionKeys, 'Live options');
+  const provider = validateProvider(options.provider);
+  const context = resolveLiveContext(options);
+  const run = matrix(context.plan).find((candidate) => candidate.runId === runId);
+  if (!run) throw new Error('Unknown run ID: ' + runId);
+  return runLiveRun(runDescriptor(run), options, { ...context, provider });
 }
 
 function main(args) {

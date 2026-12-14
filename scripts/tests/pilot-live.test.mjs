@@ -11,7 +11,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 
 import { runPilotBudgeted } from '../pilot-budget.mjs';
 import {
-  boundInputTokens, createLiveSession, readReceipt, runLivePilot, validateProvider,
+  boundInputTokens, createLiveSession, readReceipt, runLiveDescriptor, runLivePilot, validateProvider,
 } from '../pilot-live.mjs';
 import { planPath } from '../pilot-runner.mjs';
 
@@ -147,6 +147,53 @@ test('completes a bounded run and persists real usage splits to the runner recor
   assert.equal(record.usage.billedCost, 0.42);
   assert.equal(record.toolCalls, 1);
   assert.equal(record.model, 'fake-model');
+});
+
+test('runs an explicit non-pilot descriptor with its own frozen limits', async (t) => {
+  const dir = root(t);
+  const run = {
+    runId: 'stage2-E2-E-T05-1', arm: 'E', taskId: 'T05', repetition: 1, seed: 20261209,
+  };
+  const limits = { wallSeconds: 30, tokenCeiling: 50000, toolCallCeiling: 5 };
+  let promptSeen = null;
+  const injected = provider(async (session, { prompt, toolCallCeiling }) => {
+    promptSeen = prompt;
+    assert.equal(toolCallCeiling, 5);
+    await session.request(prompt, async () => receipt());
+    return { text: 'done' };
+  });
+  const result = await runLiveDescriptor(run, { provider: injected, outDir: join(dir, 'run'), limits });
+  assert.equal(result.summary.status, 'completed');
+  assert.equal(result.summary.runId, run.runId);
+  assert.match(promptSeen, /T05 — Unsaved changes recovery/);
+  assert.match(promptSeen, /Limits: 30 seconds, 50000 tokens, 5 tool calls\./);
+  const record = readJSON(result.recordPath);
+  assert.ok(validateRecord(record), JSON.stringify(validateRecord.errors));
+  assert.equal(record.runId, run.runId);
+  assert.equal(record.taskId, 'T05');
+  assert.equal(record.arm, 'E');
+  assert.equal(record.repetition, 1);
+  assert.equal(record.seed, 20261209);
+});
+
+test('an explicit descriptor with an unknown task fails closed before provider use', async (t) => {
+  const dir = root(t);
+  let providerCalls = 0;
+  const injected = provider(async () => {
+    providerCalls += 1;
+    return { text: 'never' };
+  });
+  const out = join(dir, 'unknown-task');
+  await assert.rejects(runLiveDescriptor({
+    runId: 'stage2-E2-E-T99-1', arm: 'E', taskId: 'T99', repetition: 1, seed: 20261209,
+  }, { provider: injected, outDir: out, limits: { wallSeconds: 30, tokenCeiling: 50000, toolCallCeiling: 5 } }),
+  (error) => {
+    assert.match(error.message, /Missing task definition: T99/);
+    assert.match(error.message, /reproduce: node scripts\/pilot-runner\.mjs prepare-run /);
+    return true;
+  });
+  assert.equal(providerCalls, 0);
+  assert.equal(existsSync(out), false);
 });
 
 test('records the task-specific adapter check for T08 and T15 runs', async (t) => {
