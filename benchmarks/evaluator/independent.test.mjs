@@ -61,13 +61,17 @@ import {
   verifyManifest,
 } from './freeze.mjs';
 import {
-  A11Y_AXES,
+  A11Y_AXE_FAILING_IMPACTS,
+  A11Y_AXE_MODULE,
+  A11Y_AXE_RECORDED_IMPACTS,
+  A11Y_BASE_CHECKS,
   A11Y_FORM_PAGES,
   A11Y_KIND,
   A11Y_LIMITATIONS,
   A11Y_MOBILE_VIEWPORT,
   A11Y_PAGES,
   A11Y_REQUIREMENT,
+  A11Y_UNCOVERED,
   BACKEND_BUILD_ARGUMENTS,
   BROWSER_FLOWS,
   BROWSER_PROFILES,
@@ -106,12 +110,14 @@ import {
   describeBuildFailure,
   distFindings,
   escapingFileDependencies,
+  evaluateAxeViolations,
   findHiddenFixtures,
   linkFrozenWorkspacePackages,
   linkLinkedModuleDependencies,
   fullScopeVerdict,
   hashedAssetName,
   hostedDependencyNames,
+  isAxeVersion,
   main,
   missingTools,
   normalizeA11yChecks,
@@ -119,6 +125,7 @@ import {
   normalizeSubSuiteReport,
   parseAriaSnapshotRoot,
   parseScope,
+  probeAxeTooling,
   probeBrowserTooling,
   productionVerdict,
   requiredTools,
@@ -128,6 +135,7 @@ import {
   runA11yChecks,
   runAcceptance,
   runProductionChecks,
+  summarizeAxeViolations,
   summarizeChecks,
   trimpathFindings,
   uncoveredFileDependencies,
@@ -499,14 +507,34 @@ function browserFlows(overrides = {}) {
   }));
 }
 
+const AXE_VERSION = '4.14.1';
+
 /** One passing a11y check per expected page/check pair, with optional overrides. */
 function a11yChecks(overrides = {}) {
   return a11yExpectedChecks().map(({ page, id }) => ({ page, id, status: 'pass', ...(overrides[page + '/' + id] ?? {}) }));
 }
 
+/** One clean per-page axe summary per key page, with optional overrides. */
+function a11yAxePages(overrides = {}) {
+  return A11Y_PAGES.map((page) => ({
+    page,
+    passed: true,
+    seriousCritical: 0,
+    nodes: 0,
+    counts: { critical: 0, serious: 0, moderate: 0, minor: 0, unknown: 0 },
+    failing: [],
+    recorded: [],
+    ...(overrides[page] ?? {}),
+  }));
+}
+
 /** Builds the partial a11y section a passing browser run records. */
 function a11ySection(overrides = {}) {
-  return buildA11yRecord({ checks: a11yChecks(overrides) });
+  return buildA11yRecord({
+    checks: a11yChecks(overrides),
+    axeVersion: AXE_VERSION,
+    axePages: a11yAxePages(),
+  });
 }
 
 /** Builds the scope-specific evidence a passing record needs for one scope. */
@@ -1155,7 +1183,8 @@ test('a browser-scope record passes only when every flow passed', () => {
   assert.equal(acceptance.production.status, 'pass');
   assert.equal(acceptance.a11y.status, 'pass');
   assert.equal(acceptance.a11y.partial, true);
-  assert.equal(acceptance.a11y.axes, A11Y_AXES);
+  assert.equal(acceptance.a11y.axes, AXE_VERSION);
+  assert.equal(acceptance.a11y.axe.version, AXE_VERSION);
   assert.equal(acceptance.a11y.checks.length, a11yExpectedChecks().length);
   assert.deepEqual(acceptance.expectedA11yChecks, a11yExpectedChecks().map((entry) => entry.key));
   assert.equal(
@@ -1220,15 +1249,21 @@ test('the a11y sweep is partial, covers every key page and aggregates strictly',
   assert.deepEqual([...A11Y_PAGES], ['login', 'dashboard', 'editor', 'categories', 'users', 'audit']);
   assert.deepEqual([...A11Y_FORM_PAGES], ['login', 'editor', 'categories', 'users']);
   assert.equal(A11Y_REQUIREMENT, 'CMS-13');
-  assert.equal(A11Y_AXES, 'not_installed');
+  assert.equal(A11Y_AXE_MODULE, '@axe-core/playwright');
+  assert.deepEqual([...A11Y_AXE_FAILING_IMPACTS], ['serious', 'critical']);
+  assert.deepEqual([...A11Y_AXE_RECORDED_IMPACTS], ['minor', 'moderate']);
+  assert.equal(isAxeVersion('4.14.1'), true);
+  assert.equal(isAxeVersion('not_installed'), false);
+  assert.equal(isAxeVersion(''), false);
+  assert.equal(isAxeVersion(null), false);
   assert.equal(A11Y_KIND, 'ocf-cms-a11y-partial');
   assert.deepEqual({ ...A11Y_MOBILE_VIEWPORT }, { width: 390, height: 844 });
 
   const expected = a11yExpectedChecks();
-  assert.equal(expected.length, A11Y_PAGES.length * 3 + A11Y_FORM_PAGES.length);
+  assert.equal(expected.length, A11Y_PAGES.length * A11Y_BASE_CHECKS.length + A11Y_FORM_PAGES.length);
   for (const page of A11Y_PAGES) {
     const ids = a11yPageChecks(page);
-    for (const id of ['accessible-name', 'focus-order', 'no-horizontal-overflow']) assert.ok(ids.includes(id), page + ' ' + id);
+    for (const id of ['accessible-name', 'focus-order', 'no-horizontal-overflow', 'axe-scan']) assert.ok(ids.includes(id), page + ' ' + id);
     // Only a page with a submit control can measure focus recovery.
     assert.equal(ids.includes('focus-after-submit'), A11Y_FORM_PAGES.includes(page), page);
   }
@@ -1256,9 +1291,9 @@ test('the a11y sweep is partial, covers every key page and aggregates strictly',
   const missingOne = a11yChecks().filter((check) => !(check.page === 'audit' && check.id === 'accessible-name'));
   assert.equal(a11yVerdict(missingOne).status, 'fail');
   assert.deepEqual(a11yVerdict(missingOne).missing, ['audit/accessible-name']);
-  const injected = [...a11yChecks(), { page: 'audit', id: 'axe-scan', status: 'pass' }];
+  const injected = [...a11yChecks(), { page: 'audit', id: 'axe-fake', status: 'pass' }];
   assert.equal(a11yVerdict(injected).status, 'fail');
-  assert.deepEqual(a11yVerdict(injected).unknown, ['audit/axe-scan']);
+  assert.deepEqual(a11yVerdict(injected).unknown, ['audit/axe-fake']);
   const invented = [...a11yChecks(), { page: 'reports', id: 'accessible-name', status: 'pass' }];
   assert.equal(a11yVerdict(invented).status, 'fail');
   assert.deepEqual(a11yVerdict(invented).unknown, ['reports/accessible-name']);
@@ -1286,27 +1321,44 @@ test('the a11y sweep is partial, covers every key page and aggregates strictly',
     partial: false,
     axes: 'installed',
     cmsRequirement: 'CMS-13 full',
+    axeVersion: AXE_VERSION,
+    axePages: a11yAxePages(),
   });
   assert.equal(promoted.status, 'pass');
   assert.equal(promoted.partial, true);
-  assert.equal(promoted.axes, 'not_installed');
+  assert.equal(promoted.axes, AXE_VERSION);
+  assert.equal(promoted.axe.version, AXE_VERSION);
+  assert.deepEqual(promoted.axe.policy.failingImpacts, ['serious', 'critical']);
+  assert.deepEqual(promoted.axe.policy.recordedImpacts, ['minor', 'moderate']);
+  assert.equal(promoted.axe.pages.length, A11Y_PAGES.length);
   assert.equal(promoted.cmsRequirement, 'CMS-13');
   assert.deepEqual(promoted.expectedPages, [...A11Y_PAGES]);
   assert.deepEqual(promoted.expectedChecks, expected.map((entry) => entry.key));
   assert.deepEqual(promoted.viewport, { desktop: { width: 1280, height: 900 }, mobile: { width: 390, height: 844 } });
   assert.deepEqual(promoted.limitations, [...A11Y_LIMITATIONS]);
+  assert.deepEqual(promoted.uncovered, [...A11Y_UNCOVERED]);
+  assert.ok(A11Y_UNCOVERED.length >= 4);
   assert.ok(A11Y_LIMITATIONS.some((limit) => /partial CMS-13 check, not CMS-13/.test(limit)));
-  assert.ok(A11Y_LIMITATIONS.some((limit) => /axes: not_installed/.test(limit)));
+  assert.ok(A11Y_LIMITATIONS.some((limit) => /Not covered:/.test(limit)));
+  assert.ok(A11Y_LIMITATIONS.some((limit) => /serious and critical violations fail/.test(limit)));
 
   // An empty or failed sweep fails closed, and a reason forces fail even when every check passed.
   const empty = buildA11yRecord({});
   assert.equal(empty.status, 'fail');
   assert.equal(empty.partial, true);
+  assert.equal(empty.axes, 'unavailable');
+  assert.equal(empty.axe.version, null);
   assert.equal(empty.total, expected.length);
   assert.equal(empty.missing.length, expected.length);
-  const forced = buildA11yRecord({ checks: a11yChecks(), reason: 'the preview did not serve' });
+  const forced = buildA11yRecord({ checks: a11yChecks(), axeVersion: AXE_VERSION, reason: 'the preview did not serve' });
   assert.equal(forced.status, 'fail');
   assert.ok(forced.failed >= 1);
+  // Every check can pass, but without a resolved axe version the sweep still fails closed.
+  const noAxe = buildA11yRecord({ checks: a11yChecks() });
+  assert.equal(noAxe.status, 'fail');
+  assert.equal(noAxe.axes, 'unavailable');
+  assert.equal(noAxe.axe.version, null);
+  assert.match(noAxe.reason, /axe-core/);
 
   const { suite, hidden } = passingResults();
   const full = { scope: BROWSER_SCOPE, items: fullItems() };
@@ -1319,6 +1371,8 @@ test('the a11y sweep is partial, covers every key page and aggregates strictly',
   for (const broken of [
     { ...a11ySection(), partial: false },
     { ...a11ySection(), axes: 'installed' },
+    { ...a11ySection(), axes: 'not_installed' },
+    { ...a11ySection(), axe: { ...a11ySection().axe, version: '9.9.9' } },
     { ...a11ySection(), status: 'fail' },
     { ...a11ySection(), failed: 1 },
     { ...a11ySection(), checks: a11yChecks().slice(0, 2) },
@@ -1369,7 +1423,7 @@ test('the a11y checks fail closed without a browser and never claim a full CMS-1
   });
   assert.equal(failedClosed.status, 'fail');
   assert.equal(failedClosed.partial, true);
-  assert.equal(failedClosed.axes, 'not_installed');
+  assert.equal(failedClosed.axes, 'unavailable');
   assert.equal(failedClosed.failed, expected.length);
   // A partial list of checks is never a pass, and no check is ever invented.
   assert.equal(buildA11yRecord({ checks: missingChromium.checks.slice(0, 3) }).status, 'fail');
@@ -1398,11 +1452,23 @@ test('the a11y checks fail closed without a browser and never claim a full CMS-1
     chromium: { available: true, executablePath: '/opt/chromium' },
     executablePath: '/opt/chromium',
     driver: { launch() {} },
+    axe: {
+      available: true,
+      module: '@axe-core/playwright',
+      version: AXE_VERSION,
+      packageVersion: AXE_VERSION,
+      detail: '',
+      AxeBuilder: class {},
+    },
   };
   const record = buildA11yRecord({ checks: a11yChecks(), tooling });
+  assert.equal(record.status, 'pass');
+  assert.equal(record.axes, AXE_VERSION);
   assert.equal(record.tooling.driver, undefined);
   assert.equal(record.tooling.playwright.version, '1.2.3');
   assert.equal(record.tooling.chromium.executablePath, '/opt/chromium');
+  assert.equal(record.tooling.axe.version, AXE_VERSION);
+  assert.equal(record.tooling.axe.AxeBuilder, undefined);
 
   // The aria snapshot parser separates a named control from an unnamed one.
   assert.deepEqual(parseAriaSnapshotRoot('- button "Save"'), { role: 'button', name: 'Save' });
@@ -1423,6 +1489,201 @@ test('the a11y checks fail closed without a browser and never claim a full CMS-1
   assert.deepEqual(a11yResult('login', 'focus-order', 'pass', 'reached 4 controls'),
     { page: 'login', id: 'focus-order', name: 'Tab moves focus through the interactive controls one at a time and every stop is rendered in the viewport', status: 'pass', detail: 'reached 4 controls' });
   assert.equal(a11yResult('login', 'focus-order', 'fail', 'w'.repeat(900)).detail.length, 500);
+});
+
+test('axe violations aggregate by impact, fail on serious/critical and record minor/moderate', () => {
+  const clean = evaluateAxeViolations([], AXE_VERSION);
+  assert.equal(clean.status, 'pass');
+  assert.equal(clean.summary.total, 0);
+  assert.equal(clean.summary.seriousCritical, 0);
+  assert.match(clean.detail, /axe-core 4\.14\.1: 0 serious\/critical/);
+
+  // Minor and moderate violations are recorded without failing the page.
+  const recorded = evaluateAxeViolations([
+    { id: 'region', impact: 'moderate', help: 'Ensure all page content is contained by landmarks', nodes: [{}, {}] },
+    { id: 'landmark-one-main', impact: 'minor', nodes: [{}] },
+  ], AXE_VERSION);
+  assert.equal(recorded.status, 'pass');
+  assert.equal(recorded.summary.total, 2);
+  assert.equal(recorded.summary.nodes, 3);
+  assert.equal(recorded.summary.seriousCritical, 0);
+  assert.equal(recorded.summary.recordedCount, 2);
+  assert.deepEqual(recorded.summary.counts, { critical: 0, serious: 0, moderate: 1, minor: 1, unknown: 0 });
+  assert.deepEqual(recorded.summary.recorded.map((entry) => [entry.id, entry.impact, entry.nodes]), [
+    ['region', 'moderate', 2],
+    ['landmark-one-main', 'minor', 1],
+  ]);
+  assert.deepEqual(recorded.summary.failing, []);
+  assert.match(recorded.detail, /0 serious\/critical violations; recorded 2 minor\/moderate/);
+  assert.match(recorded.detail, /region \[moderate, 2 nodes\]/);
+  assert.match(recorded.detail, /landmark-one-main \[minor, 1 node\]/);
+
+  // A serious violation fails, even when moderate violations are also present.
+  const serious = evaluateAxeViolations([
+    { id: 'color-contrast', impact: 'serious', nodes: [{}] },
+    { id: 'region', impact: 'moderate', nodes: [{}] },
+  ], AXE_VERSION);
+  assert.equal(serious.status, 'fail');
+  assert.equal(serious.summary.seriousCritical, 1);
+  assert.deepEqual(serious.summary.failing.map((entry) => entry.id), ['color-contrast']);
+  assert.deepEqual(serious.summary.recorded.map((entry) => entry.id), ['region']);
+  assert.match(serious.detail, /1 serious\/critical violation\(s\): color-contrast \[serious, 1 node\]/);
+  assert.match(serious.detail, /recorded minor\/moderate: region \[moderate, 1 node\]/);
+
+  // A critical violation fails as well.
+  const critical = evaluateAxeViolations([{ id: 'aria-hidden-focus', impact: 'critical', nodes: [{}, {}] }], AXE_VERSION);
+  assert.equal(critical.status, 'fail');
+  assert.equal(critical.summary.counts.critical, 1);
+  assert.equal(critical.summary.seriousCritical, 1);
+  assert.equal(critical.summary.nodes, 2);
+
+  // Mixed violations aggregate counts, node totals and both buckets in declaration order.
+  const mixed = summarizeAxeViolations([
+    { id: 'button-name', impact: 'serious', nodes: [{}, {}] },
+    { id: 'aria-hidden-focus', impact: 'critical', nodes: [{}] },
+    { id: 'region', impact: 'moderate', nodes: [{}] },
+    { id: 'landmark-one-main', impact: 'minor', nodes: [{}] },
+  ]);
+  assert.deepEqual(mixed.counts, { critical: 1, serious: 1, moderate: 1, minor: 1, unknown: 0 });
+  assert.equal(mixed.total, 4);
+  assert.equal(mixed.nodes, 5);
+  assert.equal(mixed.seriousCritical, 2);
+  assert.equal(mixed.recordedCount, 2);
+  assert.equal(mixed.passed, false);
+  assert.deepEqual(mixed.failing.map((entry) => entry.id), ['button-name', 'aria-hidden-focus']);
+  assert.deepEqual(mixed.recorded.map((entry) => entry.id), ['region', 'landmark-one-main']);
+
+  // An unknown or missing impact fails closed instead of being treated as recorded.
+  const unknown = evaluateAxeViolations([{ id: 'mystery', impact: null, nodes: [{}] }], AXE_VERSION);
+  assert.equal(unknown.status, 'fail');
+  assert.equal(unknown.summary.counts.unknown, 1);
+  assert.equal(unknown.summary.seriousCritical, 1);
+  assert.deepEqual(unknown.summary.failing.map((entry) => entry.id), ['mystery']);
+  // Malformed input never throws and never passes.
+  assert.equal(evaluateAxeViolations(null, AXE_VERSION).status, 'pass');
+  assert.equal(evaluateAxeViolations('not-an-array', AXE_VERSION).summary.total, 0);
+});
+
+test('a missing or broken axe module fails the a11y scan closed instead of passing silently', async () => {
+  const expected = a11yExpectedChecks();
+  const missing = await probeAxeTooling({ resolveModule: () => null });
+  assert.equal(missing.available, false);
+  assert.equal(missing.version, null);
+  assert.match(missing.detail, /not installed/);
+
+  const broken = await probeAxeTooling({
+    resolveModule: () => ({ name: '@axe-core/playwright', path: join(os.tmpdir(), 'axe-broken', 'index.js') }),
+    load: async () => {
+      throw new Error('MODULE_NOT_FOUND');
+    },
+  });
+  assert.equal(broken.available, false);
+  assert.match(broken.detail, /cannot be imported: MODULE_NOT_FOUND/);
+
+  const empty = await probeAxeTooling({
+    resolveModule: () => ({ name: '@axe-core/playwright', path: join(os.tmpdir(), 'axe-empty', 'index.js') }),
+    load: async () => ({}),
+  });
+  assert.equal(empty.available, false);
+  assert.match(empty.detail, /exports no AxeBuilder/);
+
+  const noCore = await probeAxeTooling({
+    resolveModule: () => ({ name: '@axe-core/playwright', path: join(os.tmpdir(), 'axe-nocore', 'index.js') }),
+    load: async () => ({ AxeBuilder: class {} }),
+    resolveCore: () => null,
+  });
+  assert.equal(noCore.available, false);
+  assert.match(noCore.detail, /version cannot be resolved/);
+
+  const unreadable = await probeAxeTooling({
+    resolveModule: () => ({ name: '@axe-core/playwright', path: join(os.tmpdir(), 'axe-badver', 'index.js') }),
+    load: async () => ({ AxeBuilder: class {} }),
+    resolveCore: () => '/tmp/axe-core/package.json',
+    versionOf: async () => 'not-a-version',
+  });
+  assert.equal(unreadable.available, false);
+  assert.match(unreadable.detail, /version is unreadable/);
+
+  const present = await probeAxeTooling({
+    resolveModule: () => ({ name: '@axe-core/playwright', path: join(os.tmpdir(), 'axe-ok', 'index.js') }),
+    load: async () => ({ AxeBuilder: class {} }),
+    resolveCore: () => '/tmp/axe-core/package.json',
+    versionOf: async (candidate) => (candidate.endsWith('axe-core/package.json') ? AXE_VERSION : '4.14.1'),
+  });
+  assert.equal(present.available, true);
+  assert.equal(present.version, AXE_VERSION);
+  assert.equal(present.packageVersion, AXE_VERSION);
+
+  // A real run against a missing axe module fails every pair closed, with the axe reason on axe-scan.
+  const stubPage = {
+    setDefaultTimeout() {},
+    on() {},
+    goto: async () => ({ status: () => 200 }),
+    waitForSelector: async () => {},
+    locator: () => ({
+      count: async () => 0,
+      first: () => ({ click: async () => { throw new Error('stub click'); } }),
+    }),
+    evaluate: async () => { throw new Error('stub evaluate'); },
+    setViewportSize: async () => {},
+    screenshot: async () => {},
+    fill: async () => { throw new Error('stub fill'); },
+    click: async () => { throw new Error('stub click'); },
+    keyboard: { press: async () => {} },
+    waitForTimeout: async () => {},
+    waitForFunction: async () => { throw new Error('stub wait'); },
+  };
+  const stubDriver = {
+    launch: async () => ({
+      newContext: async () => ({ newPage: async () => stubPage }),
+      close: async () => {},
+    }),
+  };
+  const missingRun = await runA11yChecks({
+    driver: stubDriver,
+    axe: missing,
+    profile: BROWSER_PROFILES.B,
+    frontOrigin: 'http://127.0.0.1:1',
+    outDir: os.tmpdir(),
+  });
+  assert.equal(missingRun.checks.length, expected.length);
+  assert.ok(missingRun.checks.every((entry) => entry.status === 'fail'));
+  const missingLoginAxe = missingRun.checks.find((entry) => entry.page === 'login' && entry.id === 'axe-scan');
+  assert.equal(missingLoginAxe.status, 'fail');
+  assert.match(missingLoginAxe.detail, /axe-core scan is unavailable.*not installed/);
+  const missingRecord = buildA11yRecord({
+    checks: missingRun.checks,
+    axeVersion: missing.version,
+    axePages: missingRun.axe,
+    reason: null,
+  });
+  assert.equal(missingRecord.status, 'fail');
+  assert.equal(missingRecord.axes, 'unavailable');
+  assert.equal(missingRecord.axe.version, null);
+
+  // A browser error inside AxeBuilder.analyze also fails the axe-scan check closed.
+  const crashing = {
+    available: true,
+    module: '@axe-core/playwright',
+    version: AXE_VERSION,
+    packageVersion: AXE_VERSION,
+    detail: '',
+    AxeBuilder: class {
+      async analyze() {
+        throw new Error('Target page, context or browser has been closed');
+      }
+    },
+  };
+  const crashedRun = await runA11yChecks({
+    driver: stubDriver,
+    axe: crashing,
+    profile: BROWSER_PROFILES.B,
+    frontOrigin: 'http://127.0.0.1:1',
+    outDir: os.tmpdir(),
+  });
+  const crashedLoginAxe = crashedRun.checks.find((entry) => entry.page === 'login' && entry.id === 'axe-scan');
+  assert.equal(crashedLoginAxe.status, 'fail');
+  assert.match(crashedLoginAxe.detail, /axe-core scan failed on the login page.*closed/);
 });
 
 // ------------------------------------------------------------- production ----

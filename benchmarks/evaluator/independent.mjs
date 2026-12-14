@@ -37,11 +37,14 @@
 // per-flow results are recorded in the browser section of acceptance.json.
 //
 // The browser scope also records a partial CMS-13 accessibility sweep in the a11y section:
-// Playwright alone inspects the login, dashboard, article editor, categories, users and audit
-// pages for accessible names (each resolved through getByRole), Tab order, focus recovery
-// after an invalid submit and horizontal overflow at 390x844. The section always carries
-// partial: true and axes: "not_installed" (no axe-core is installed or downloaded), one
-// failing check fails the acceptance, and a passing sweep never claims CMS-13 passed.
+// every key page (login, dashboard, article editor, categories, users and audit) is scanned
+// with @axe-core/playwright and inspected with Playwright for accessible names (each
+// resolved through getByRole), Tab order, focus recovery after an invalid submit and
+// horizontal overflow at 390x844. Axe serious or critical violations fail the sweep; minor
+// and moderate violations are recorded without failing. A missing axe module or a scan that
+// cannot run fails closed. The section always carries partial: true, axes set to the actual
+// axe-core version, lists the uncovered items, fails the acceptance on one failing check,
+// and a passing sweep never claims CMS-13 or WCAG conformance.
 //
 // The snapshot never carries node_modules, so dependency trees come from the host cache
 // without any install or download: the frontend keeps the historical host copy, and the
@@ -103,6 +106,7 @@ import { resolveUsers } from './cms-suite.mjs';
 
 // Built from the code point so evidence files keep a trailing newline without escape soup.
 const NEWLINE = String.fromCharCode(10);
+const requireFromEvaluator = createRequire(import.meta.url);
 
 export const ACCEPTANCE_SCHEMA_VERSION = '1.0';
 export const ACCEPTANCE_KIND = 'ocf-cms-independent-acceptance';
@@ -226,10 +230,11 @@ export const BROWSER_SEMANTICS_FILES = Object.freeze([
 // ------------------------------------------------------------ a11y (partial) ----
 
 /**
- * Partial CMS-13 sweep. The browser scope drives the key pages with Playwright only: no
- * axe-core is installed and nothing is downloaded, so the record can never claim CMS-13
- * passes. It measures four things and marks every result partial: true, axes:
- * "not_installed".
+ * Partial CMS-13 sweep. The browser scope drives the key pages with Playwright and scans
+ * each one with @axe-core/playwright: serious and critical axe violations fail the page
+ * check, minor and moderate violations are recorded without failing, and a missing axe
+ * module or a scan that cannot run fails closed. Every record stays partial: true with the
+ * actual axe-core version in axes, and never claims CMS-13 or WCAG conformance.
  */
 export const A11Y_PAGES = Object.freeze(['login', 'dashboard', 'editor', 'categories', 'users', 'audit']);
 
@@ -247,9 +252,10 @@ export const A11Y_PAGE_PATHS = Object.freeze({
 export const A11Y_FORM_PAGES = Object.freeze(['login', 'editor', 'categories', 'users']);
 
 /** Checks every key page reports; a form page adds the submit focus check. */
-export const A11Y_BASE_CHECKS = Object.freeze(['accessible-name', 'focus-order', 'no-horizontal-overflow']);
+export const A11Y_BASE_CHECKS = Object.freeze(['accessible-name', 'focus-order', 'no-horizontal-overflow', 'axe-scan']);
 
 export const A11Y_CHECK_NAMES = Object.freeze({
+  'axe-scan': 'axe-core reports no serious or critical violations on the page (minor and moderate violations are recorded without failing)',
   'accessible-name': 'every visible button, link and form control exposes an accessible name getByRole can locate',
   'focus-order': 'Tab moves focus through the interactive controls one at a time and every stop is rendered in the viewport',
   'focus-after-submit': 'an invalid submit moves focus to a form field or leaves a focusable error surface',
@@ -261,18 +267,43 @@ export const A11Y_DESKTOP_VIEWPORT = Object.freeze({ width: 1280, height: 900 })
 export const A11Y_MAX_TAB_STEPS = 24;
 export const A11Y_MIN_TAB_STOPS = 3;
 export const A11Y_OVERFLOW_TOLERANCE_PX = 1;
-export const A11Y_AXES = 'not_installed';
+export const A11Y_AXE_MODULE = '@axe-core/playwright';
+export const A11Y_AXE_CORE_MODULE = 'axe-core';
+export const A11Y_AXE_FAILING_IMPACTS = Object.freeze(['serious', 'critical']);
+export const A11Y_AXE_RECORDED_IMPACTS = Object.freeze(['minor', 'moderate']);
+export const A11Y_AXE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+export const A11Y_AXE_POLICY = Object.freeze({
+  failingImpacts: [...A11Y_AXE_FAILING_IMPACTS],
+  recordedImpacts: [...A11Y_AXE_RECORDED_IMPACTS],
+});
 export const A11Y_KIND = 'ocf-cms-a11y-partial';
 export const A11Y_REQUIREMENT = 'CMS-13';
+
+/** True when value looks like an actual installed axe-core version, never a placeholder. */
+export function isAxeVersion(value) {
+  return typeof value === 'string' && A11Y_AXE_VERSION_PATTERN.test(value);
+}
+
+/** Items this partial sweep never measures, listed explicitly in every record. */
+export const A11Y_UNCOVERED = Object.freeze([
+  'manual WCAG conformance review (automated axe rules cannot establish WCAG conformance)',
+  'screen-reader announcements, reading order and live-region behaviour beyond the error-surface probe',
+  'keyboard traps beyond the bounded Tab sample and dialog/menu interactions the key pages do not exercise',
+  'state-dependent UI not rendered during the sweep: validation errors, hover/focus styles, open dialogs, menus and toasts',
+  'reduced motion, 200% zoom, text spacing and reflow beyond the 390x844 mobile viewport',
+  'axe rules disabled or inapplicable in the Playwright browser context, including experimental and best-practice rules that are reported, not required',
+]);
 
 /**
  * What this sweep does and does not measure. These strings are part of the record so a
  * passing a11y section is never read as a CMS-13 or WCAG conformance claim.
  */
 export const A11Y_LIMITATIONS = Object.freeze([
-  'This is a partial ' + A11Y_REQUIREMENT + ' check, not ' + A11Y_REQUIREMENT + ': it drives the built frontend with Playwright only and installs no axe-core (axes: not_installed).',
-  'Measured: accessible names of visible buttons, links and form controls (each resolved through getByRole), Tab order over those controls, focus recovery after an invalid submit on the form pages, and horizontal overflow at 390x844.',
-  'Not measured: colour contrast, ARIA validity and completeness, landmark and heading structure, screen-reader announcements, keyboard traps, reduced motion, 200% zoom and any WCAG conformance claim.',
+  'This is a partial ' + A11Y_REQUIREMENT + ' check, not ' + A11Y_REQUIREMENT + ': it combines an axe-core automated scan with Playwright checks on the six key pages, and a passing record is never a WCAG conformance claim.',
+  'Axe policy: serious and critical violations fail the sweep; minor and moderate violations are recorded in the check detail and axe section without failing; an unknown or missing impact fails closed.',
+  'Measured: axe-core automated rules per key page, accessible names of visible buttons, links and form controls (each resolved through getByRole), Tab order over those controls, focus recovery after an invalid submit on the form pages, and horizontal overflow at 390x844.',
+  'Not covered: manual WCAG review, screen-reader announcements, keyboard traps beyond the bounded Tab sample, state-dependent UI not rendered during the sweep (validation errors, open dialogs, menus, toasts), reduced motion, 200% zoom and text spacing, and any WCAG conformance claim.',
+  'Automated axe rules cannot establish WCAG conformance; disabled or inapplicable rules and best-practice rules are not a substitute for manual testing.',
   'The submit focus check clicks the primary submit control of a form page with empty fields; it asserts an error path and never claims a successful save.',
   'Focus recovery passes when the invalid submit leaves focus on a form field or on a focusable error surface; focus staying on the submit button counts as a failure.',
   'Focus visibility is measured geometrically (the focused element is rendered and inside the viewport); no focus-ring contrast comparison is performed.',
@@ -300,6 +331,109 @@ export function a11yResult(page, id, status, detail = null) {
   if (entry.status !== 'pass') entry.detail = text === '' ? 'the check did not pass' : text;
   else if (text !== '') entry.detail = text;
   return entry;
+}
+
+/**
+ * Aggregates raw axe violations by impact. Serious and critical violations fail the scan;
+ * minor and moderate violations are recorded without failing. A missing or unknown impact
+ * is treated as failing so a malformed result can never pass silently.
+ */
+export function summarizeAxeViolations(violations) {
+  const list = Array.isArray(violations) ? violations : [];
+  const counts = { critical: 0, serious: 0, moderate: 0, minor: 0, unknown: 0 };
+  const failing = [];
+  const recorded = [];
+  let nodes = 0;
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = typeof raw.id === 'string' && raw.id.trim() !== '' ? raw.id.trim().slice(0, 120) : 'unknown-rule';
+    const impact = typeof raw.impact === 'string' ? raw.impact.trim().toLowerCase() : '';
+    const bucket = impact !== '' && Object.prototype.hasOwnProperty.call(counts, impact) ? impact : 'unknown';
+    const nodeCount = Array.isArray(raw.nodes) ? raw.nodes.length : 0;
+    nodes += nodeCount;
+    counts[bucket] += 1;
+    const entry = {
+      id,
+      impact: bucket === 'unknown' ? (typeof raw.impact === 'string' && raw.impact !== '' ? raw.impact : 'unknown') : bucket,
+      help: typeof raw.help === 'string' ? raw.help.replace(/\s+/g, ' ').trim().slice(0, 160) : '',
+      nodes: nodeCount,
+    };
+    if (A11Y_AXE_RECORDED_IMPACTS.includes(bucket)) recorded.push(entry);
+    else failing.push(entry);
+  }
+  return {
+    total: failing.length + recorded.length,
+    nodes,
+    counts,
+    failing,
+    recorded,
+    seriousCritical: counts.critical + counts.serious + counts.unknown,
+    recordedCount: recorded.length,
+    passed: failing.length === 0,
+  };
+}
+
+function describeAxeEntries(entries) {
+  return entries.map((entry) => entry.id + ' [' + entry.impact + ', ' + entry.nodes + ' node' + (entry.nodes === 1 ? '' : 's') + ']').join('; ');
+}
+
+export function describeAxeSummary(summary, axeVersion) {
+  const prefix = 'axe-core ' + (isAxeVersion(axeVersion) ? axeVersion : 'unavailable');
+  if (summary.failing.length > 0) {
+    return prefix + ': ' + summary.seriousCritical + ' serious/critical violation(s): ' + describeAxeEntries(summary.failing)
+      + (summary.recorded.length > 0 ? '; recorded minor/moderate: ' + describeAxeEntries(summary.recorded) : '');
+  }
+  if (summary.recorded.length > 0) {
+    return prefix + ': 0 serious/critical violations; recorded ' + summary.recorded.length + ' minor/moderate violation(s): ' + describeAxeEntries(summary.recorded);
+  }
+  return prefix + ': 0 serious/critical violations and no minor/moderate violations';
+}
+
+/** Turns raw axe violations into a check outcome: serious/critical fail, minor/moderate pass. */
+export function evaluateAxeViolations(violations, axeVersion) {
+  const summary = summarizeAxeViolations(violations);
+  return {
+    status: summary.passed ? 'pass' : 'fail',
+    detail: describeAxeSummary(summary, axeVersion),
+    summary,
+  };
+}
+
+/** Sanitizes per-page axe summaries kept beside the checks in the a11y record. */
+export function normalizeAxePages(pages) {
+  const list = Array.isArray(pages) ? pages : [];
+  const byPage = new Map();
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const page = typeof raw.page === 'string' ? raw.page.trim() : '';
+    if (!A11Y_PAGES.includes(page)) continue;
+    const count = (name) => (Number.isFinite(raw?.counts?.[name]) && raw.counts[name] >= 0 ? Math.floor(raw.counts[name]) : 0);
+    const sanitizeEntries = (entries) => (Array.isArray(entries) ? entries : []).slice(0, 50)
+      .filter((entry) => entry && typeof entry === 'object')
+      .map((entry) => ({
+        id: String(entry.id ?? 'unknown-rule').slice(0, 120),
+        impact: String(entry.impact ?? 'unknown').slice(0, 40),
+        nodes: Number.isFinite(entry.nodes) && entry.nodes >= 0 ? Math.floor(entry.nodes) : 0,
+      }));
+    const failing = sanitizeEntries(raw.failing);
+    const recorded = sanitizeEntries(raw.recorded);
+    byPage.set(page, {
+      page,
+      passed: raw.passed === true && failing.length === 0,
+      seriousCritical: Number.isFinite(raw.seriousCritical) ? raw.seriousCritical : failing.length,
+      nodes: Number.isFinite(raw.nodes) ? raw.nodes : 0,
+      counts: {
+        critical: count('critical'),
+        serious: count('serious'),
+        moderate: count('moderate'),
+        minor: count('minor'),
+        unknown: count('unknown'),
+      },
+      failing,
+      recorded,
+    });
+  }
+  return A11Y_PAGES.filter((page) => byPage.has(page)).map((page) => byPage.get(page));
 }
 
 /** Every expected check marked failed for one reason: a missing browser never shrinks the sweep. */
@@ -363,6 +497,8 @@ export function a11yVerdict(checks) {
 export function buildA11yRecord({
   checks = [],
   tooling = null,
+  axeVersion = null,
+  axePages = [],
   viewport = null,
   evidence = [],
   durationMs = null,
@@ -370,17 +506,37 @@ export function buildA11yRecord({
 } = {}) {
   const list = normalizeA11yChecks(checks);
   const verdict = a11yVerdict(list);
+  const toolingVersion = tooling?.axe?.version ?? null;
+  const resolvedAxeVersion = isAxeVersion(axeVersion) ? axeVersion : (isAxeVersion(toolingVersion) ? toolingVersion : null);
+  const axeReady = resolvedAxeVersion !== null;
+  const axeDetail = axeReady
+    ? null
+    : (typeof tooling?.axe?.detail === 'string' && tooling.axe.detail !== ''
+      ? tooling.axe.detail
+      : 'axe-core is unavailable, so the a11y sweep cannot pass');
+  const providedReason = typeof reason === 'string' && reason !== '' ? reason : null;
+  const effectiveReason = providedReason ?? axeDetail;
   return {
     schemaVersion: ACCEPTANCE_SCHEMA_VERSION,
     kind: A11Y_KIND,
-    status: reason === null ? verdict.status : 'fail',
+    status: effectiveReason === null ? verdict.status : 'fail',
     partial: true,
     cmsRequirement: A11Y_REQUIREMENT,
-    axes: A11Y_AXES,
+    axes: resolvedAxeVersion ?? 'unavailable',
+    axe: {
+      module: A11Y_AXE_MODULE,
+      coreModule: A11Y_AXE_CORE_MODULE,
+      version: resolvedAxeVersion,
+      policy: {
+        failingImpacts: [...A11Y_AXE_FAILING_IMPACTS],
+        recordedImpacts: [...A11Y_AXE_RECORDED_IMPACTS],
+      },
+      pages: normalizeAxePages(axePages),
+    },
     expectedPages: [...A11Y_PAGES],
     expectedChecks: a11yExpectedChecks().map((entry) => entry.key),
     passed: verdict.passed,
-    failed: reason === null ? verdict.failed : Math.max(verdict.failed, 1),
+    failed: effectiveReason === null ? verdict.failed : Math.max(verdict.failed, 1),
     total: verdict.total,
     missing: verdict.missing,
     unknown: verdict.unknown,
@@ -390,8 +546,9 @@ export function buildA11yRecord({
     viewport: viewport ?? { desktop: { ...A11Y_DESKTOP_VIEWPORT }, mobile: { ...A11Y_MOBILE_VIEWPORT } },
     evidence: [...new Set(evidence)].filter((entry) => typeof entry === 'string' && entry !== ''),
     durationMs,
-    reason: typeof reason === 'string' ? reason.slice(0, 500) : null,
+    reason: effectiveReason === null ? null : effectiveReason.slice(0, 500),
     limitations: [...A11Y_LIMITATIONS],
+    uncovered: [...A11Y_UNCOVERED],
   };
 }
 
@@ -422,8 +579,9 @@ export const USAGE = [
   '           frontend served on an ephemeral 127.0.0.1 port with /api proxied to the',
   '           isolated backend; every flow must pass and a missing playwright/chromium',
   '           is refused; the run also records a partial accessibility sweep',
-  '           (accessible names, Tab order, submit focus recovery, 390x844 overflow)',
-  '           marked partial: true with axes: not_installed, never a CMS-13 pass',
+  '           (axe-core scan failing on serious/critical violations, accessible names,',
+  '           Tab order, submit focus recovery, 390x844 overflow) marked partial: true',
+  '           with axes set to the actual axe-core version, never a CMS-13 pass',
   '',
   'Options',
   '  --manifest <path>          snapshot manifest produced by freeze.mjs (required)',
@@ -601,12 +759,13 @@ export function derivedStatus({
     // The flows themselves are re-verified so a hand-written section cannot claim a pass.
     if (browserVerdict(browser.flows).status !== 'pass') return 'fail';
     // The accessibility sweep is mandatory and stays partial: a missing sweep, one that
-    // claims to be complete, or one that reports an installed axe-core is never a pass.
+    // claims to be complete, or one without an actual axe-core version is never a pass.
     if (!a11y || typeof a11y !== 'object' || Array.isArray(a11y)) return 'fail';
     if (a11y.status !== 'pass') return 'fail';
     if ((a11y.failed ?? 1) !== 0) return 'fail';
     if (a11y.partial !== true) return 'fail';
-    if (a11y.axes !== A11Y_AXES) return 'fail';
+    if (!isAxeVersion(a11y.axes)) return 'fail';
+    if (a11y.axe?.version !== a11y.axes) return 'fail';
     // The checks are re-verified so a hand-written section cannot claim a pass.
     if (a11yVerdict(a11y.checks).status !== 'pass') return 'fail';
   }
@@ -716,7 +875,7 @@ export function buildAcceptance({
           'The browser scope drives the built arm frontend with Playwright Chromium on an ephemeral 127.0.0.1 preview origin that proxies /api to the same isolated backend.',
           'The flows mirror the frozen browser scripts (cms-users-browser.sh and its dashboard/article/categories fragments) without executing or modifying them; no repository CMS or shared database is started.',
           'A missing Playwright module or Chromium executable is refused, and a failing browser flow fails the acceptance instead of being skipped.',
-          'The a11y section is a partial CMS-13 sweep: it checks accessible names (resolved through getByRole), Tab order, focus recovery after an invalid submit and 390x844 horizontal overflow on the key pages, records axes "not_installed" and stays partial: true. A passing a11y section never means CMS-13 passed, and one failing a11y check fails the acceptance.',
+          'The a11y section is a partial CMS-13 sweep: every key page is scanned with @axe-core/playwright (serious/critical violations fail, minor/moderate are recorded, a missing axe module or scan error fails closed) and checked for accessible names (resolved through getByRole), Tab order, focus recovery after an invalid submit and 390x844 horizontal overflow; records the actual axe-core version in axes, lists uncovered items and stays partial: true. A passing a11y section never means CMS-13 passed, and one failing a11y check fails the acceptance.',
         ]
         : []),
     ],
@@ -1595,8 +1754,6 @@ async function runFullScope({ origin, container, repositoryRoot, armRoot, worksp
 
 // --------------------------------------------------------------- browser ----
 
-const requireFromEvaluator = createRequire(import.meta.url);
-
 /** Playwright entry points in preference order; the first resolvable one drives Chromium. */
 export const PLAYWRIGHT_MODULES = Object.freeze(['playwright-core', 'playwright', '@playwright/test']);
 
@@ -1622,8 +1779,8 @@ export function resolvePlaywrightModule() {
   return null;
 }
 
-async function moduleVersion(modulePath) {
-  const text = await readFile(join(dirname(modulePath), 'package.json'), 'utf8').catch(() => null);
+async function packageVersion(packageJsonPath) {
+  const text = await readFile(packageJsonPath, 'utf8').catch(() => null);
   if (text === null) return null;
   try {
     const parsed = JSON.parse(text);
@@ -1631,6 +1788,92 @@ async function moduleVersion(modulePath) {
   } catch {
     return null;
   }
+}
+
+async function moduleVersion(modulePath) {
+  for (const candidate of [
+    join(dirname(modulePath), 'package.json'),
+    join(dirname(modulePath), '..', 'package.json'),
+  ]) {
+    const version = await packageVersion(candidate);
+    if (version !== null) return version;
+  }
+  return null;
+}
+
+/** Resolves @axe-core/playwright from the repository root next to this evaluator. */
+export function resolveAxeModule() {
+  try {
+    return { name: A11Y_AXE_MODULE, path: requireFromEvaluator.resolve(A11Y_AXE_MODULE) };
+  } catch {
+    return null;
+  }
+}
+
+/** Resolves the installed axe-core package.json beside @axe-core/playwright. */
+export function resolveAxeCorePackage(resolved) {
+  try {
+    const fromAxe = createRequire(resolved.path);
+    return fromAxe.resolve(A11Y_AXE_CORE_MODULE + '/package.json');
+  } catch {
+    try {
+      return requireFromEvaluator.resolve(A11Y_AXE_CORE_MODULE + '/package.json');
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Probes @axe-core/playwright and the installed axe-core version. A missing module, a
+ * module without AxeBuilder or an unreadable axe-core version is reported unavailable so
+ * the a11y scan fails closed instead of passing silently.
+ */
+export async function probeAxeTooling({
+  resolveModule = resolveAxeModule,
+  load = (name) => import(name),
+  resolveCore = resolveAxeCorePackage,
+  versionOf = moduleVersion,
+} = {}) {
+  const tooling = {
+    available: false,
+    module: A11Y_AXE_MODULE,
+    version: null,
+    packageVersion: null,
+    detail: 'the ' + A11Y_AXE_MODULE + ' module is not installed',
+    AxeBuilder: null,
+  };
+  const resolved = resolveModule();
+  if (!resolved) return tooling;
+  tooling.module = resolved.name;
+  let loaded;
+  try {
+    loaded = await load(resolved.name);
+  } catch (error) {
+    tooling.detail = 'the axe module cannot be imported: ' + describeError(error);
+    return tooling;
+  }
+  const builder = loaded?.AxeBuilder ?? loaded?.default?.AxeBuilder ?? loaded?.default ?? null;
+  if (typeof builder !== 'function') {
+    tooling.detail = resolved.name + ' exports no AxeBuilder';
+    return tooling;
+  }
+  tooling.packageVersion = await versionOf(resolved.path);
+  const corePath = resolveCore(resolved);
+  if (typeof corePath !== 'string' || corePath === '') {
+    tooling.detail = 'the ' + A11Y_AXE_CORE_MODULE + ' version cannot be resolved';
+    return tooling;
+  }
+  const coreVersion = await versionOf(corePath);
+  if (!isAxeVersion(coreVersion)) {
+    tooling.detail = 'the ' + A11Y_AXE_CORE_MODULE + ' version is unreadable';
+    return tooling;
+  }
+  tooling.AxeBuilder = builder;
+  tooling.version = coreVersion;
+  tooling.available = true;
+  tooling.detail = '';
+  return tooling;
 }
 
 /**
@@ -1704,6 +1947,15 @@ export function describeBrowserTooling(tooling) {
       ...(tooling.executablePath ? { executablePath: tooling.executablePath } : {}),
       ...(tooling.chromium?.available === true ? {} : { detail: tooling.chromium?.detail ?? 'unavailable' }),
     },
+    axe: tooling.axe
+      ? {
+        available: tooling.axe.available === true,
+        module: tooling.axe.module ?? A11Y_AXE_MODULE,
+        version: tooling.axe.version ?? null,
+        ...(tooling.axe.packageVersion ? { packageVersion: tooling.axe.packageVersion } : {}),
+        ...(tooling.axe.available === true ? {} : { detail: tooling.axe.detail ?? 'unavailable' }),
+      }
+      : null,
   };
 }
 
@@ -2565,9 +2817,33 @@ async function checkMobileOverflow(page, outDir, pageId, evidence) {
 }
 
 /**
+ * Runs one axe-core scan on a loaded page. A missing axe module, a malformed outcome or a
+ * browser error throws so the page check fails closed.
+ */
+async function checkAxeScan(page, pageId, axeTooling, onSummary) {
+  if (!axeTooling || axeTooling.available !== true || typeof axeTooling.AxeBuilder !== 'function' || !isAxeVersion(axeTooling.version)) {
+    const detail = typeof axeTooling?.detail === 'string' && axeTooling.detail !== ''
+      ? axeTooling.detail
+      : 'axe-core could not be resolved';
+    throw new Error('the axe-core scan is unavailable: ' + detail);
+  }
+  let results;
+  try {
+    results = await new axeTooling.AxeBuilder({ page }).analyze();
+  } catch (error) {
+    throw new Error('the axe-core scan failed on the ' + pageId + ' page: ' + describeError(error));
+  }
+  const outcome = evaluateAxeViolations(results?.violations, axeTooling.version);
+  if (typeof onSummary === 'function') onSummary({ page: pageId, ...outcome.summary });
+  if (outcome.status !== 'pass') throw new Error(outcome.detail);
+  return outcome.detail;
+}
+
+/**
  * Drives the key pages with Playwright and records one check per page/check pair. A launch
  * failure fails every pair closed; a page that does not load fails its own pairs and the
- * sweep continues, so the record always names what was measured.
+ * sweep continues, so the record always names what was measured. A missing axe module or a
+ * scan error fails the axe-scan check closed.
  */
 export async function runA11yChecks({
   driver,
@@ -2576,6 +2852,7 @@ export async function runA11yChecks({
   outDir,
   timeoutMs = 120000,
   credentials = null,
+  axe = null,
 } = {}) {
   const startedAt = Date.now();
   const budgetMs = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : 120000, 240000);
@@ -2583,13 +2860,15 @@ export async function runA11yChecks({
   const loadTimeoutMs = Math.min(budgetMs, 15000);
   const checks = [];
   const evidence = [];
+  const axePages = [];
+  const axeTooling = axe ?? await probeAxeTooling();
   const account = credentials ?? browserCredentials();
   let browser;
   try {
     browser = await driver.launch({ headless: true });
   } catch (error) {
     const detail = 'chromium could not be launched for the a11y sweep: ' + describeError(error);
-    return { checks: a11yFailedChecks(detail), evidence, durationMs: Date.now() - startedAt, launchError: detail };
+    return { checks: a11yFailedChecks(detail), evidence, axe: axePages, durationMs: Date.now() - startedAt, launchError: detail };
   }
   try {
     const context = await browser.newContext({ viewport: { ...A11Y_DESKTOP_VIEWPORT } });
@@ -2624,6 +2903,7 @@ export async function runA11yChecks({
       await runCheck(pageId, 'accessible-name', () => checkAccessibleNames(page));
       await runCheck(pageId, 'focus-order', () => checkFocusOrder(page));
       await runCheck(pageId, 'no-horizontal-overflow', () => checkMobileOverflow(page, outDir, pageId, evidence));
+      await runCheck(pageId, 'axe-scan', () => checkAxeScan(page, pageId, axeTooling, (summary) => axePages.push(summary)));
       if (A11Y_FORM_PAGES.includes(pageId)) {
         await runCheck(pageId, 'focus-after-submit', () => checkSubmitFocus(page, profile, pageId));
       }
@@ -2645,12 +2925,12 @@ export async function runA11yChecks({
       for (const pageId of A11Y_PAGES) {
         if (pageId !== 'login') recordPageFailure(pageId, detail);
       }
-      return { checks, evidence, durationMs: Date.now() - startedAt, launchError: null };
+      return { checks, evidence, axe: axePages, durationMs: Date.now() - startedAt, launchError: null };
     }
     for (const pageId of A11Y_PAGES) {
       if (pageId !== 'login') await checkPage(pageId);
     }
-    return { checks, evidence, durationMs: Date.now() - startedAt, launchError: null };
+    return { checks, evidence, axe: axePages, durationMs: Date.now() - startedAt, launchError: null };
   } finally {
     await browser.close().catch(() => {});
   }
@@ -2662,6 +2942,7 @@ async function runA11yScope({ tooling, profile, frontOrigin, outDir, timeoutMs }
   try {
     const result = await runA11yChecks({
       driver: tooling?.driver,
+      axe: tooling?.axe ?? null,
       profile,
       frontOrigin,
       outDir,
@@ -2670,6 +2951,8 @@ async function runA11yScope({ tooling, profile, frontOrigin, outDir, timeoutMs }
     return buildA11yRecord({
       checks: result.checks,
       tooling,
+      axeVersion: tooling?.axe?.version ?? null,
+      axePages: result.axe ?? [],
       evidence: [...result.evidence, 'a11y.json'],
       durationMs: Date.now() - startedAt,
       reason: result.launchError ?? null,
@@ -2678,6 +2961,8 @@ async function runA11yScope({ tooling, profile, frontOrigin, outDir, timeoutMs }
     return buildA11yRecord({
       checks: [],
       tooling,
+      axeVersion: tooling?.axe?.version ?? null,
+      axePages: [],
       evidence: ['a11y.json'],
       durationMs: Date.now() - startedAt,
       reason: 'the a11y sweep failed: ' + describeError(error),
@@ -2800,6 +3085,8 @@ async function runBrowserScope({
     a11y: buildA11yRecord({
       checks: a11yFailedChecks(reason),
       tooling,
+      axeVersion: tooling?.axe?.version ?? null,
+      axePages: [],
       evidence: [...evidence, 'a11y.json'],
       durationMs: Date.now() - startedAt,
       reason,
@@ -3681,10 +3968,14 @@ export async function runAcceptance(options) {
     };
     if (scope === BROWSER_SCOPE) {
       context.browserTooling = await probeBrowserTooling();
+      context.browserTooling.axe = await probeAxeTooling();
       probes.playwright = context.browserTooling.playwright;
       probes.chromium = context.browserTooling.chromium;
       log('arm browser: playwright ' + (probes.playwright.available ? probes.playwright.version ?? 'available' : 'unavailable')
         + ', chromium ' + (probes.chromium.available ? 'available' : 'unavailable'));
+      log('arm browser: axe-core ' + (context.browserTooling.axe.available
+        ? context.browserTooling.axe.version
+        : 'unavailable (' + context.browserTooling.axe.detail + ')'));
     }
     assertRequiredTools(probes, scope);
     context.tools = Object.fromEntries(requiredTools(scope).map((name) => [name, {
