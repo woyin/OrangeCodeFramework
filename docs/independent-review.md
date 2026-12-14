@@ -31,6 +31,7 @@ node benchmarks/analysis/stage2-run.mjs \
 
 ## 评审者必须确认
 
+0. 用 `node benchmarks/analysis/stage2-qualify.mjs build --acceptance <B> --acceptance <E> --manifest <manifest> --out <dir>` 生成未签署 draft，核对其中 acceptance 与 manifest 哈希；再用 `verify --draft <draft> --signed <签署记录>` 校验签署。
 1. 快照哈希与 manifest 一致，且解包目录位于仓库之外。
 2. 隐藏夹具不在被测工作区内，评审者独立持有隐藏用例。
 3. `acceptance.json` 的 `formal` 只能由签署流程改为 `true`，工具自身恒输出 `false`。
