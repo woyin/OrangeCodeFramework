@@ -61,6 +61,13 @@ import {
   verifyManifest,
 } from './freeze.mjs';
 import {
+  A11Y_AXES,
+  A11Y_FORM_PAGES,
+  A11Y_KIND,
+  A11Y_LIMITATIONS,
+  A11Y_MOBILE_VIEWPORT,
+  A11Y_PAGES,
+  A11Y_REQUIREMENT,
   BACKEND_BUILD_ARGUMENTS,
   BROWSER_FLOWS,
   BROWSER_PROFILES,
@@ -80,11 +87,18 @@ import {
   PRODUCTION_CHECK_IDS,
   REQUIRED_TOOLS,
   SCOPES,
+  a11yExpectedChecks,
+  a11yFailedChecks,
+  a11yPageChecks,
+  a11yResult,
+  a11ySubmitControl,
+  a11yVerdict,
   assertNoHiddenFixtures,
   assertOutsideRepository,
   assertRequiredTools,
   browserProfile,
   browserVerdict,
+  buildA11yRecord,
   buildAcceptance,
   buildBrowserRecord,
   buildProductionRecord,
@@ -100,8 +114,10 @@ import {
   hostedDependencyNames,
   main,
   missingTools,
+  normalizeA11yChecks,
   normalizeBrowserFlows,
   normalizeSubSuiteReport,
+  parseAriaSnapshotRoot,
   parseScope,
   probeBrowserTooling,
   productionVerdict,
@@ -109,6 +125,7 @@ import {
   readDistDirectory,
   readLinkedModuleIdentity,
   restoreLinkedModules,
+  runA11yChecks,
   runAcceptance,
   runProductionChecks,
   summarizeChecks,
@@ -482,15 +499,26 @@ function browserFlows(overrides = {}) {
   }));
 }
 
+/** One passing a11y check per expected page/check pair, with optional overrides. */
+function a11yChecks(overrides = {}) {
+  return a11yExpectedChecks().map(({ page, id }) => ({ page, id, status: 'pass', ...(overrides[page + '/' + id] ?? {}) }));
+}
+
+/** Builds the partial a11y section a passing browser run records. */
+function a11ySection(overrides = {}) {
+  return buildA11yRecord({ checks: a11yChecks(overrides) });
+}
+
 /** Builds the scope-specific evidence a passing record needs for one scope. */
 function scopeEvidence(scope) {
-  if (scope === 'backend') return { full: null, browser: null, production: null };
+  if (scope === 'backend') return { full: null, browser: null, a11y: null, production: null };
   if (scope === 'full') {
-    return { full: { scope: 'full', items: fullItems() }, browser: null, production: productionSection() };
+    return { full: { scope: 'full', items: fullItems() }, browser: null, a11y: null, production: productionSection() };
   }
   return {
     full: { scope: BROWSER_SCOPE, items: fullItems() },
     browser: buildBrowserRecord({ flows: browserFlows() }),
+    a11y: a11ySection(),
     production: productionSection(),
   };
 }
@@ -596,12 +624,12 @@ test('the 71-check suite stays the qualification baseline in both scopes', () =>
   assert.equal(EXPECTED_SUITE_CHECKS, 71);
   const { suite, hidden } = passingResults();
   for (const scope of SCOPES) {
-    const { full, browser, production } = scopeEvidence(scope);
-    assert.equal(derivedStatus({ suite, hidden, scope, full, browser, production }), 'pass');
+    const { full, browser, a11y, production } = scopeEvidence(scope);
+    assert.equal(derivedStatus({ suite, hidden, scope, full, browser, a11y, production }), 'pass');
     const drift = { ...suite, checks: EXPECTED_SUITE_CHECKS + 1 };
-    assert.equal(derivedStatus({ suite: drift, hidden, scope, full, browser, production }), 'fail');
+    assert.equal(derivedStatus({ suite: drift, hidden, scope, full, browser, a11y, production }), 'fail');
     const failing = { ...suite, failed: 1, passed: EXPECTED_SUITE_CHECKS - 1 };
-    assert.equal(derivedStatus({ suite: failing, hidden, scope, full, browser, production }), 'fail');
+    assert.equal(derivedStatus({ suite: failing, hidden, scope, full, browser, a11y, production }), 'fail');
   }
 });
 
@@ -1101,6 +1129,7 @@ test('a browser-scope record passes only when every flow passed', () => {
   const { suite, hidden } = passingResults();
   const full = { scope: BROWSER_SCOPE, items: fullItems() };
   const browser = buildBrowserRecord({ flows: browserFlows() });
+  const a11y = a11ySection();
   const production = productionSection();
   const acceptance = buildAcceptance({
     arm: 'E',
@@ -1109,6 +1138,7 @@ test('a browser-scope record passes only when every flow passed', () => {
     scope: BROWSER_SCOPE,
     full,
     browser,
+    a11y,
     production,
     formal: true,
     independentReview: 'signed',
@@ -1123,10 +1153,15 @@ test('a browser-scope record passes only when every flow passed', () => {
   assert.equal(acceptance.browser.status, 'pass');
   assert.equal(acceptance.browser.failed, 0);
   assert.equal(acceptance.production.status, 'pass');
+  assert.equal(acceptance.a11y.status, 'pass');
+  assert.equal(acceptance.a11y.partial, true);
+  assert.equal(acceptance.a11y.axes, A11Y_AXES);
+  assert.equal(acceptance.a11y.checks.length, a11yExpectedChecks().length);
+  assert.deepEqual(acceptance.expectedA11yChecks, a11yExpectedChecks().map((entry) => entry.key));
   assert.equal(
     acceptance.totals.passed,
     EXPECTED_SUITE_CHECKS + hidden.length * 4 + FULL_SCOPE_ITEMS.length * 2 + BROWSER_FLOWS.length
-      + PRODUCTION_CHECK_IDS.length,
+      + PRODUCTION_CHECK_IDS.length + a11yExpectedChecks().length,
   );
   assert.equal(acceptance.totals.failed, 0);
   assert.ok(acceptance.limits.some((limit) => /Playwright Chromium/.test(limit)));
@@ -1134,7 +1169,9 @@ test('a browser-scope record passes only when every flow passed', () => {
   // The backend scope keeps its historical shape: no browser expectations, no browser record.
   const backend = buildAcceptance({ suite, hidden });
   assert.deepEqual(backend.expectedBrowserFlows, []);
+  assert.deepEqual(backend.expectedA11yChecks, []);
   assert.equal(backend.browser, null);
+  assert.equal(backend.a11y, null);
 
   // A failing browser flow fails the acceptance and stays in the browser section.
   const failingFlows = browserFlows({ audit: { status: 'fail', detail: 'the audit page does not list category.create' } });
@@ -1144,6 +1181,7 @@ test('a browser-scope record passes only when every flow passed', () => {
     scope: BROWSER_SCOPE,
     full,
     browser: buildBrowserRecord({ flows: failingFlows }),
+    a11y,
     production,
   });
   assert.equal(failed.status, 'fail');
@@ -1155,25 +1193,236 @@ test('a browser-scope record passes only when every flow passed', () => {
   assert.equal(failed.totals.passed, acceptance.totals.passed - 1);
 
   // Every supporting part is mandatory for a pass.
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: null, production }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: null, browser, production }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: 'full', items: fullItems() }, browser, production }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser, production: null }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: null, a11y, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: null, browser, a11y, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: 'full', items: fullItems() }, browser, a11y, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser, a11y, production: null }), 'fail');
   const oneItemFailing = fullItems({ 'cms-users': { status: 'fail', passed: 1, failed: 1 } });
   assert.equal(
-    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: oneItemFailing }, browser, production }),
+    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: oneItemFailing }, browser, a11y, production }),
     'fail',
   );
   const incompleteItems = fullItems().filter((item) => item.id !== 'frontend-build');
   assert.equal(
-    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: incompleteItems }, browser, production }),
+    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: incompleteItems }, browser, a11y, production }),
     'fail',
   );
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, status: 'fail' }, production }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, failed: 1 }, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, status: 'fail' }, a11y, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, failed: 1 }, a11y, production }), 'fail');
   // A hand-written browser section cannot claim a pass without its flows.
   const claimed = { status: 'pass', passed: BROWSER_FLOWS.length, failed: 0, checks: BROWSER_FLOWS.length, flows: [] };
-  assert.equal(buildAcceptance({ suite, hidden, scope: BROWSER_SCOPE, full, browser: claimed, production }).status, 'fail');
+  assert.equal(buildAcceptance({ suite, hidden, scope: BROWSER_SCOPE, full, browser: claimed, a11y, production }).status, 'fail');
+});
+
+// ------------------------------------------------------------------- a11y ----
+
+test('the a11y sweep is partial, covers every key page and aggregates strictly', () => {
+  assert.deepEqual([...A11Y_PAGES], ['login', 'dashboard', 'editor', 'categories', 'users', 'audit']);
+  assert.deepEqual([...A11Y_FORM_PAGES], ['login', 'editor', 'categories', 'users']);
+  assert.equal(A11Y_REQUIREMENT, 'CMS-13');
+  assert.equal(A11Y_AXES, 'not_installed');
+  assert.equal(A11Y_KIND, 'ocf-cms-a11y-partial');
+  assert.deepEqual({ ...A11Y_MOBILE_VIEWPORT }, { width: 390, height: 844 });
+
+  const expected = a11yExpectedChecks();
+  assert.equal(expected.length, A11Y_PAGES.length * 3 + A11Y_FORM_PAGES.length);
+  for (const page of A11Y_PAGES) {
+    const ids = a11yPageChecks(page);
+    for (const id of ['accessible-name', 'focus-order', 'no-horizontal-overflow']) assert.ok(ids.includes(id), page + ' ' + id);
+    // Only a page with a submit control can measure focus recovery.
+    assert.equal(ids.includes('focus-after-submit'), A11Y_FORM_PAGES.includes(page), page);
+  }
+  assert.deepEqual(a11yPageChecks('unknown-page'), []);
+
+  const verdict = a11yVerdict(a11yChecks());
+  assert.equal(verdict.status, 'pass');
+  assert.equal(verdict.total, expected.length);
+  assert.equal(verdict.passed, expected.length);
+  assert.equal(verdict.failed, 0);
+  assert.deepEqual(verdict.missing, []);
+  assert.deepEqual(verdict.unknown, []);
+  assert.deepEqual(verdict.failing, []);
+
+  // One failing check fails the sweep, whichever page/check pair it is.
+  for (const pair of expected) {
+    const one = a11yVerdict(a11yChecks({ [pair.key]: { status: 'fail', detail: 'measured failure' } }));
+    assert.equal(one.status, 'fail');
+    assert.deepEqual(one.failing, [pair.key]);
+    assert.equal(one.passed, expected.length - 1);
+    assert.equal(one.failed, 1);
+  }
+
+  // A missing check and an unknown page or check id are incompleteness, never a pass.
+  const missingOne = a11yChecks().filter((check) => !(check.page === 'audit' && check.id === 'accessible-name'));
+  assert.equal(a11yVerdict(missingOne).status, 'fail');
+  assert.deepEqual(a11yVerdict(missingOne).missing, ['audit/accessible-name']);
+  const injected = [...a11yChecks(), { page: 'audit', id: 'axe-scan', status: 'pass' }];
+  assert.equal(a11yVerdict(injected).status, 'fail');
+  assert.deepEqual(a11yVerdict(injected).unknown, ['audit/axe-scan']);
+  const invented = [...a11yChecks(), { page: 'reports', id: 'accessible-name', status: 'pass' }];
+  assert.equal(a11yVerdict(invented).status, 'fail');
+  assert.deepEqual(a11yVerdict(invented).unknown, ['reports/accessible-name']);
+  assert.equal(a11yVerdict([]).status, 'fail');
+  assert.equal(a11yVerdict(null).status, 'fail');
+
+  // A duplicate pair keeps the failing observation and never inflates the count.
+  const duplicated = [...a11yChecks(), { page: 'login', id: 'focus-order', status: 'fail', detail: 'second attempt failed' }];
+  const repeated = a11yVerdict(duplicated);
+  assert.equal(repeated.status, 'fail');
+  assert.deepEqual(repeated.failing, ['login/focus-order']);
+  assert.equal(repeated.total, expected.length);
+  // The record keeps the declared order, not the arrival order.
+  assert.deepEqual(normalizeA11yChecks([...a11yChecks()].reverse()).map((check) => check.page + '/' + check.id),
+    expected.map((entry) => entry.key));
+  // A failing check always carries a reason, and long reasons are truncated.
+  const truncated = buildA11yRecord({ checks: a11yChecks({ 'editor/focus-order': { status: 'fail', detail: 'z'.repeat(900) } }) });
+  assert.equal(truncated.checks.find((check) => check.page === 'editor' && check.id === 'focus-order').detail.length, 500);
+  const silent = buildA11yRecord({ checks: a11yChecks({ 'users/focus-after-submit': { status: 'fail' } }) });
+  assert.match(silent.checks.find((check) => check.page === 'users' && check.id === 'focus-after-submit').detail, /did not pass/);
+
+  // The section is partial by construction: no input can promote it to a CMS-13 result.
+  const promoted = buildA11yRecord({
+    checks: a11yChecks(),
+    partial: false,
+    axes: 'installed',
+    cmsRequirement: 'CMS-13 full',
+  });
+  assert.equal(promoted.status, 'pass');
+  assert.equal(promoted.partial, true);
+  assert.equal(promoted.axes, 'not_installed');
+  assert.equal(promoted.cmsRequirement, 'CMS-13');
+  assert.deepEqual(promoted.expectedPages, [...A11Y_PAGES]);
+  assert.deepEqual(promoted.expectedChecks, expected.map((entry) => entry.key));
+  assert.deepEqual(promoted.viewport, { desktop: { width: 1280, height: 900 }, mobile: { width: 390, height: 844 } });
+  assert.deepEqual(promoted.limitations, [...A11Y_LIMITATIONS]);
+  assert.ok(A11Y_LIMITATIONS.some((limit) => /partial CMS-13 check, not CMS-13/.test(limit)));
+  assert.ok(A11Y_LIMITATIONS.some((limit) => /axes: not_installed/.test(limit)));
+
+  // An empty or failed sweep fails closed, and a reason forces fail even when every check passed.
+  const empty = buildA11yRecord({});
+  assert.equal(empty.status, 'fail');
+  assert.equal(empty.partial, true);
+  assert.equal(empty.total, expected.length);
+  assert.equal(empty.missing.length, expected.length);
+  const forced = buildA11yRecord({ checks: a11yChecks(), reason: 'the preview did not serve' });
+  assert.equal(forced.status, 'fail');
+  assert.ok(forced.failed >= 1);
+
+  const { suite, hidden } = passingResults();
+  const full = { scope: BROWSER_SCOPE, items: fullItems() };
+  const browser = buildBrowserRecord({ flows: browserFlows() });
+  const production = productionSection();
+  const passing = derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser, a11y: a11ySection(), production });
+  assert.equal(passing, 'pass');
+  // A browser-scope record without the a11y section is incomplete.
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser, production }), 'fail');
+  for (const broken of [
+    { ...a11ySection(), partial: false },
+    { ...a11ySection(), axes: 'installed' },
+    { ...a11ySection(), status: 'fail' },
+    { ...a11ySection(), failed: 1 },
+    { ...a11ySection(), checks: a11yChecks().slice(0, 2) },
+  ]) {
+    assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser, a11y: broken, production }), 'fail');
+  }
+  // The a11y section never leaks into the backend or full scope.
+  assert.equal(derivedStatus({ suite, hidden, a11y: a11ySection() }), 'pass');
+
+  // One failing check fails the whole acceptance and stays in the a11y section.
+  const oneFailing = a11ySection({ 'editor/accessible-name': { status: 'fail', detail: 'the body textarea has no name' } });
+  const failed = buildAcceptance({
+    suite,
+    hidden,
+    scope: BROWSER_SCOPE,
+    full,
+    browser,
+    a11y: oneFailing,
+    production,
+  });
+  assert.equal(failed.status, 'fail');
+  assert.equal(failed.formal, false);
+  assert.equal(failed.a11y.status, 'fail');
+  assert.deepEqual(failed.a11y.failing, ['editor/accessible-name']);
+  assert.match(failed.a11y.checks.find((check) => check.id === 'accessible-name' && check.status === 'fail').detail, /textarea/);
+  assert.equal(failed.totals.failed, 1);
+  assert.equal(failed.a11y.partial, true);
+  assert.ok(failed.limits.some((limit) => /partial CMS-13 sweep/.test(limit)));
+});
+
+test('the a11y checks fail closed without a browser and never claim a full CMS-13 pass', async () => {
+  const expected = a11yExpectedChecks();
+  // A missing Chromium fails every pair closed with the launch reason.
+  const missingChromium = await runA11yChecks({
+    driver: { launch: async () => { throw new Error('chromium is missing'); } },
+    profile: BROWSER_PROFILES.B,
+    frontOrigin: 'http://127.0.0.1:1',
+    outDir: os.tmpdir(),
+  });
+  assert.equal(missingChromium.checks.length, expected.length);
+  assert.ok(missingChromium.checks.every((entry) => entry.status === 'fail'));
+  assert.ok(missingChromium.checks.every((entry) => /chromium is missing/.test(entry.detail)));
+  assert.match(missingChromium.launchError, /chromium is missing/);
+  const failedClosed = buildA11yRecord({
+    checks: missingChromium.checks,
+    evidence: missingChromium.evidence,
+    reason: missingChromium.launchError,
+  });
+  assert.equal(failedClosed.status, 'fail');
+  assert.equal(failedClosed.partial, true);
+  assert.equal(failedClosed.axes, 'not_installed');
+  assert.equal(failedClosed.failed, expected.length);
+  // A partial list of checks is never a pass, and no check is ever invented.
+  assert.equal(buildA11yRecord({ checks: missingChromium.checks.slice(0, 3) }).status, 'fail');
+
+  // A browser that cannot create a context rejects; the caller records it as fail closed.
+  const brokenDriver = {
+    launch: async () => ({ newContext: async () => { throw new Error('context refused'); }, close: async () => {} }),
+  };
+  await assert.rejects(() => runA11yChecks({
+    driver: brokenDriver,
+    profile: BROWSER_PROFILES.E,
+    frontOrigin: 'http://127.0.0.1:1',
+    outDir: os.tmpdir(),
+  }), /context refused/);
+
+  // a11yFailedChecks names the reason on every expected pair.
+  const closed = a11yFailedChecks('playwright is unavailable');
+  assert.equal(closed.length, expected.length);
+  assert.ok(closed.every((entry) => entry.status === 'fail' && /playwright is unavailable/.test(entry.detail)));
+
+  // The tooling handle never reaches the record.
+  const tooling = {
+    module: 'playwright-core',
+    version: '1.2.3',
+    playwright: { available: true },
+    chromium: { available: true, executablePath: '/opt/chromium' },
+    executablePath: '/opt/chromium',
+    driver: { launch() {} },
+  };
+  const record = buildA11yRecord({ checks: a11yChecks(), tooling });
+  assert.equal(record.tooling.driver, undefined);
+  assert.equal(record.tooling.playwright.version, '1.2.3');
+  assert.equal(record.tooling.chromium.executablePath, '/opt/chromium');
+
+  // The aria snapshot parser separates a named control from an unnamed one.
+  assert.deepEqual(parseAriaSnapshotRoot('- button "Save"'), { role: 'button', name: 'Save' });
+  assert.deepEqual(parseAriaSnapshotRoot('- link "Home":'), { role: 'link', name: 'Home' });
+  assert.deepEqual(parseAriaSnapshotRoot('- textbox "Password"'), { role: 'textbox', name: 'Password' });
+  assert.deepEqual(parseAriaSnapshotRoot('- button:'), { role: 'button', name: '' });
+  assert.equal(parseAriaSnapshotRoot(''), null);
+  assert.equal(parseAriaSnapshotRoot('  text without a role'), null);
+
+  // The submit focus check runs only where a declared submit control exists.
+  assert.deepEqual(a11ySubmitControl(BROWSER_PROFILES.B, 'login'), { mode: 'selector', value: 'form button[type=submit]' });
+  assert.deepEqual(a11ySubmitControl(BROWSER_PROFILES.E, 'editor'), { mode: 'selector', value: 'form button[type=submit]' });
+  assert.deepEqual(a11ySubmitControl(BROWSER_PROFILES.B, 'categories'), { mode: 'label', value: 'Create category' });
+  assert.deepEqual(a11ySubmitControl(BROWSER_PROFILES.E, 'users'), { mode: 'label', value: 'Create user' });
+  assert.equal(a11ySubmitControl(BROWSER_PROFILES.B, 'audit'), null);
+  assert.equal(a11ySubmitControl(null, 'login').value, null);
+  // A measured check keeps its name and truncates its reason.
+  assert.deepEqual(a11yResult('login', 'focus-order', 'pass', 'reached 4 controls'),
+    { page: 'login', id: 'focus-order', name: 'Tab moves focus through the interactive controls one at a time and every stop is rendered in the viewport', status: 'pass', detail: 'reached 4 controls' });
+  assert.equal(a11yResult('login', 'focus-order', 'fail', 'w'.repeat(900)).detail.length, 500);
 });
 
 // ------------------------------------------------------------- production ----
@@ -1585,8 +1834,11 @@ test('the browser scope refuses an unavailable toolchain instead of skipping flo
     for (const name of result.acceptance.refusal.details.missing) {
       assert.ok(requiredTools(BROWSER_SCOPE).includes(name));
     }
-    // A refused run never invents a browser section, and it never claims a review.
+    // A refused run never invents a browser or a11y section, and it never claims a review.
     assert.equal(result.acceptance.browser, null);
+    assert.equal(result.acceptance.a11y, null);
+    // The expected a11y pairs are declared by scope, like the browser flows, even when refused.
+    assert.deepEqual(result.acceptance.expectedA11yChecks, a11yExpectedChecks().map((entry) => entry.key));
     assert.equal(result.acceptance.full, null);
     assert.equal(result.acceptance.formal, false);
     assert.equal(result.acceptance.independentReview, 'not_performed');

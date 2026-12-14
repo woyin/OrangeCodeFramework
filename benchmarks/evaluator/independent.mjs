@@ -36,6 +36,13 @@
 // executable is refused, a failing browser assertion fails the acceptance, and the
 // per-flow results are recorded in the browser section of acceptance.json.
 //
+// The browser scope also records a partial CMS-13 accessibility sweep in the a11y section:
+// Playwright alone inspects the login, dashboard, article editor, categories, users and audit
+// pages for accessible names (each resolved through getByRole), Tab order, focus recovery
+// after an invalid submit and horizontal overflow at 390x844. The section always carries
+// partial: true and axes: "not_installed" (no axe-core is installed or downloaded), one
+// failing check fails the acceptance, and a passing sweep never claims CMS-13 passed.
+//
 // The snapshot never carries node_modules, so dependency trees come from the host cache
 // without any install or download: the frontend keeps the historical host copy, and the
 // frozen node workspace packages (packages/orangeview, packages/core) get their installed
@@ -216,6 +223,178 @@ export const BROWSER_SEMANTICS_FILES = Object.freeze([
   'benchmarks/evaluator/cms-categories-browser.sh',
 ]);
 
+// ------------------------------------------------------------ a11y (partial) ----
+
+/**
+ * Partial CMS-13 sweep. The browser scope drives the key pages with Playwright only: no
+ * axe-core is installed and nothing is downloaded, so the record can never claim CMS-13
+ * passes. It measures four things and marks every result partial: true, axes:
+ * "not_installed".
+ */
+export const A11Y_PAGES = Object.freeze(['login', 'dashboard', 'editor', 'categories', 'users', 'audit']);
+
+/** Paths of the key pages; they mirror the paths the browser flows already drive. */
+export const A11Y_PAGE_PATHS = Object.freeze({
+  login: '/login',
+  dashboard: '/admin',
+  editor: '/admin/articles/new',
+  categories: '/admin/categories',
+  users: '/admin/users',
+  audit: '/admin/audit',
+});
+
+/** Only these pages own a submit control, so only they can measure focus recovery. */
+export const A11Y_FORM_PAGES = Object.freeze(['login', 'editor', 'categories', 'users']);
+
+/** Checks every key page reports; a form page adds the submit focus check. */
+export const A11Y_BASE_CHECKS = Object.freeze(['accessible-name', 'focus-order', 'no-horizontal-overflow']);
+
+export const A11Y_CHECK_NAMES = Object.freeze({
+  'accessible-name': 'every visible button, link and form control exposes an accessible name getByRole can locate',
+  'focus-order': 'Tab moves focus through the interactive controls one at a time and every stop is rendered in the viewport',
+  'focus-after-submit': 'an invalid submit moves focus to a form field or leaves a focusable error surface',
+  'no-horizontal-overflow': 'the page keeps no horizontal overflow at 390x844',
+});
+
+export const A11Y_MOBILE_VIEWPORT = Object.freeze({ width: 390, height: 844 });
+export const A11Y_DESKTOP_VIEWPORT = Object.freeze({ width: 1280, height: 900 });
+export const A11Y_MAX_TAB_STEPS = 24;
+export const A11Y_MIN_TAB_STOPS = 3;
+export const A11Y_OVERFLOW_TOLERANCE_PX = 1;
+export const A11Y_AXES = 'not_installed';
+export const A11Y_KIND = 'ocf-cms-a11y-partial';
+export const A11Y_REQUIREMENT = 'CMS-13';
+
+/**
+ * What this sweep does and does not measure. These strings are part of the record so a
+ * passing a11y section is never read as a CMS-13 or WCAG conformance claim.
+ */
+export const A11Y_LIMITATIONS = Object.freeze([
+  'This is a partial ' + A11Y_REQUIREMENT + ' check, not ' + A11Y_REQUIREMENT + ': it drives the built frontend with Playwright only and installs no axe-core (axes: not_installed).',
+  'Measured: accessible names of visible buttons, links and form controls (each resolved through getByRole), Tab order over those controls, focus recovery after an invalid submit on the form pages, and horizontal overflow at 390x844.',
+  'Not measured: colour contrast, ARIA validity and completeness, landmark and heading structure, screen-reader announcements, keyboard traps, reduced motion, 200% zoom and any WCAG conformance claim.',
+  'The submit focus check clicks the primary submit control of a form page with empty fields; it asserts an error path and never claims a successful save.',
+  'Focus recovery passes when the invalid submit leaves focus on a form field or on a focusable error surface; focus staying on the submit button counts as a failure.',
+  'Focus visibility is measured geometrically (the focused element is rendered and inside the viewport); no focus-ring contrast comparison is performed.',
+]);
+
+/** Check ids one key page must report, in the recorded order. */
+export function a11yPageChecks(page) {
+  if (!A11Y_PAGES.includes(page)) return [];
+  return A11Y_FORM_PAGES.includes(page) ? [...A11Y_BASE_CHECKS, 'focus-after-submit'] : [...A11Y_BASE_CHECKS];
+}
+
+/** Every page/check pair a complete a11y section must contain, in the recorded order. */
+export function a11yExpectedChecks() {
+  return A11Y_PAGES.flatMap((page) => a11yPageChecks(page).map((id) => ({ page, id, key: page + '/' + id })));
+}
+
+export function a11yCheckName(id) {
+  return A11Y_CHECK_NAMES[id] ?? id;
+}
+
+/** One measured check. A failing check always carries a reason. */
+export function a11yResult(page, id, status, detail = null) {
+  const entry = { page, id, name: a11yCheckName(id), status: status === 'pass' ? 'pass' : 'fail' };
+  const text = detail === null || detail === undefined ? '' : String(detail).slice(0, 500);
+  if (entry.status !== 'pass') entry.detail = text === '' ? 'the check did not pass' : text;
+  else if (text !== '') entry.detail = text;
+  return entry;
+}
+
+/** Every expected check marked failed for one reason: a missing browser never shrinks the sweep. */
+export function a11yFailedChecks(reason) {
+  const detail = String(reason ?? 'the a11y sweep did not run');
+  return a11yExpectedChecks().map((entry) => a11yResult(entry.page, entry.id, 'fail', detail));
+}
+
+/** One check per page/check pair, in the declared order; a duplicate keeps the failing one. */
+export function normalizeA11yChecks(checks) {
+  const list = Array.isArray(checks) ? checks : [];
+  const expected = a11yExpectedChecks();
+  const known = new Set(expected.map((entry) => entry.key));
+  const byKey = new Map();
+  for (const check of list) {
+    if (!check || typeof check !== 'object') continue;
+    const page = typeof check.page === 'string' ? check.page.trim() : '';
+    const id = typeof check.id === 'string' ? check.id.trim() : '';
+    if (page === '' || id === '') continue;
+    const key = page + '/' + id;
+    const entry = a11yResult(page, id, check.status, check.detail ?? null);
+    const previous = byKey.get(key);
+    if (!previous || (previous.status === 'pass' && entry.status === 'fail')) byKey.set(key, entry);
+  }
+  const ordered = expected.filter((entry) => byKey.has(entry.key)).map((entry) => byKey.get(entry.key));
+  const rest = [...byKey.keys()].filter((key) => !known.has(key)).sort(comparePaths).map((key) => byKey.get(key));
+  return [...ordered, ...rest];
+}
+
+/**
+ * Aggregates the a11y checks. A missing check, an unknown page or check id, or one failing
+ * check fails the sweep: a partial sweep that did not run everything is not evidence, and a
+ * failing check is never averaged away.
+ */
+export function a11yVerdict(checks) {
+  const list = normalizeA11yChecks(checks);
+  const expected = a11yExpectedChecks();
+  const known = new Set(expected.map((entry) => entry.key));
+  const present = new Set(list.map((entry) => entry.page + '/' + entry.id));
+  const missing = expected.filter((entry) => !present.has(entry.key)).map((entry) => entry.key);
+  const unknown = list.filter((entry) => !known.has(entry.page + '/' + entry.id)).map((entry) => entry.page + '/' + entry.id);
+  const failing = list.filter((entry) => known.has(entry.page + '/' + entry.id) && entry.status !== 'pass').map((entry) => entry.page + '/' + entry.id);
+  const passed = list.filter((entry) => known.has(entry.page + '/' + entry.id) && entry.status === 'pass').length;
+  return {
+    status: missing.length === 0 && unknown.length === 0 && failing.length === 0 && passed === expected.length
+      ? 'pass'
+      : 'fail',
+    passed,
+    failed: failing.length,
+    total: expected.length,
+    missing,
+    unknown,
+    failing,
+  };
+}
+
+/**
+ * Builds the a11y section. partial, axes and cmsRequirement are hard-coded: no caller or
+ * input can promote this sweep into a full CMS-13 result, and a reason forces status fail.
+ */
+export function buildA11yRecord({
+  checks = [],
+  tooling = null,
+  viewport = null,
+  evidence = [],
+  durationMs = null,
+  reason = null,
+} = {}) {
+  const list = normalizeA11yChecks(checks);
+  const verdict = a11yVerdict(list);
+  return {
+    schemaVersion: ACCEPTANCE_SCHEMA_VERSION,
+    kind: A11Y_KIND,
+    status: reason === null ? verdict.status : 'fail',
+    partial: true,
+    cmsRequirement: A11Y_REQUIREMENT,
+    axes: A11Y_AXES,
+    expectedPages: [...A11Y_PAGES],
+    expectedChecks: a11yExpectedChecks().map((entry) => entry.key),
+    passed: verdict.passed,
+    failed: reason === null ? verdict.failed : Math.max(verdict.failed, 1),
+    total: verdict.total,
+    missing: verdict.missing,
+    unknown: verdict.unknown,
+    failing: verdict.failing,
+    checks: list,
+    tooling: describeBrowserTooling(tooling),
+    viewport: viewport ?? { desktop: { ...A11Y_DESKTOP_VIEWPORT }, mobile: { ...A11Y_MOBILE_VIEWPORT } },
+    evidence: [...new Set(evidence)].filter((entry) => typeof entry === 'string' && entry !== ''),
+    durationMs,
+    reason: typeof reason === 'string' ? reason.slice(0, 500) : null,
+    limitations: [...A11Y_LIMITATIONS],
+  };
+}
+
 export const USAGE = [
   'Usage: node benchmarks/evaluator/independent.mjs [run] --manifest <manifest.json> --arm <B|E> --out <dir> [--scope backend|full|browser] [--task T06|T08|T15 ...]',
   '         [--docker-image postgres:17.12] [--timeout-ms <ms>] [--ready-timeout-ms <ms>] [--keep] [--json]',
@@ -242,7 +421,9 @@ export const USAGE = [
   '  browser  every full-scope item plus Playwright Chromium flows against the built',
   '           frontend served on an ephemeral 127.0.0.1 port with /api proxied to the',
   '           isolated backend; every flow must pass and a missing playwright/chromium',
-  '           is refused',
+  '           is refused; the run also records a partial accessibility sweep',
+  '           (accessible names, Tab order, submit focus recovery, 390x844 overflow)',
+  '           marked partial: true with axes: not_installed, never a CMS-13 pass',
   '',
   'Options',
   '  --manifest <path>          snapshot manifest produced by freeze.mjs (required)',
@@ -376,7 +557,15 @@ export function productionVerdict(production) {
  * Derives the acceptance verdict from measured results. A drift in the number of suite
  * checks counts as a failure, never as a pass.
  */
-export function derivedStatus({ suite, hidden, scope = DEFAULT_SCOPE, full = null, browser = null, production = null }) {
+export function derivedStatus({
+  suite,
+  hidden,
+  scope = DEFAULT_SCOPE,
+  full = null,
+  browser = null,
+  production = null,
+  a11y = null,
+}) {
   if (!SCOPES.includes(scope)) return 'fail';
   if (!suite || suite.status !== 'pass') return 'fail';
   if (suite.checks !== EXPECTED_SUITE_CHECKS) return 'fail';
@@ -411,6 +600,15 @@ export function derivedStatus({ suite, hidden, scope = DEFAULT_SCOPE, full = nul
     if (browser.checks !== BROWSER_FLOWS.length) return 'fail';
     // The flows themselves are re-verified so a hand-written section cannot claim a pass.
     if (browserVerdict(browser.flows).status !== 'pass') return 'fail';
+    // The accessibility sweep is mandatory and stays partial: a missing sweep, one that
+    // claims to be complete, or one that reports an installed axe-core is never a pass.
+    if (!a11y || typeof a11y !== 'object' || Array.isArray(a11y)) return 'fail';
+    if (a11y.status !== 'pass') return 'fail';
+    if ((a11y.failed ?? 1) !== 0) return 'fail';
+    if (a11y.partial !== true) return 'fail';
+    if (a11y.axes !== A11Y_AXES) return 'fail';
+    // The checks are re-verified so a hand-written section cannot claim a pass.
+    if (a11yVerdict(a11y.checks).status !== 'pass') return 'fail';
   }
   return 'pass';
 }
@@ -434,6 +632,7 @@ export function buildAcceptance({
   full = null,
   browser = null,
   production = null,
+  a11y = null,
   refusal = null,
   failure = null,
 } = {}) {
@@ -461,11 +660,13 @@ export function buildAcceptance({
   totals.failed += browser?.failed ?? 0;
   totals.passed += production?.passed ?? 0;
   totals.failed += production?.failed ?? 0;
+  totals.passed += a11y?.passed ?? 0;
+  totals.failed += a11y?.failed ?? 0;
   const status = refusal
     ? 'refused'
     : failure
       ? 'fail'
-      : derivedStatus({ suite, hidden, scope, full, browser, production });
+      : derivedStatus({ suite, hidden, scope, full, browser, production, a11y });
   return {
     schemaVersion: ACCEPTANCE_SCHEMA_VERSION,
     kind: ACCEPTANCE_KIND,
@@ -476,6 +677,7 @@ export function buildAcceptance({
     expectedFullItems: [...FULL_SCOPE_ITEMS],
     expectedBrowserFlows: scope === BROWSER_SCOPE ? [...BROWSER_FLOWS] : [],
     expectedProductionChecks: scope === 'full' || scope === BROWSER_SCOPE ? [...PRODUCTION_CHECK_IDS] : [],
+    expectedA11yChecks: scope === BROWSER_SCOPE ? a11yExpectedChecks().map((entry) => entry.key) : [],
     arm,
     sourceCommit,
     manifest,
@@ -489,6 +691,7 @@ export function buildAcceptance({
     full,
     browser,
     production,
+    a11y,
     totals,
     refusal: refusal ? { message: refusal.message, details: refusal.details ?? {} } : null,
     failure: failure ? { message: failure.message, details: failure.details ?? {} } : null,
@@ -513,6 +716,7 @@ export function buildAcceptance({
           'The browser scope drives the built arm frontend with Playwright Chromium on an ephemeral 127.0.0.1 preview origin that proxies /api to the same isolated backend.',
           'The flows mirror the frozen browser scripts (cms-users-browser.sh and its dashboard/article/categories fragments) without executing or modifying them; no repository CMS or shared database is started.',
           'A missing Playwright module or Chromium executable is refused, and a failing browser flow fails the acceptance instead of being skipped.',
+          'The a11y section is a partial CMS-13 sweep: it checks accessible names (resolved through getByRole), Tab order, focus recovery after an invalid submit and 390x844 horizontal overflow on the key pages, records axes "not_installed" and stays partial: true. A passing a11y section never means CMS-13 passed, and one failing a11y check fails the acceptance.',
         ]
         : []),
     ],
@@ -2091,6 +2295,396 @@ export async function runBrowserChecks({
   }
 }
 
+// ------------------------------------------------------- browser a11y -----------
+
+/** Every visible button, link and form control the name check inspects. */
+const A11Y_INTERACTIVE_SELECTOR = 'a[href], button, input:not([type=hidden]), select, textarea';
+
+/**
+ * Elements that announce a submit error. Assertive live regions and alert roles count; a
+ * polite status region (a signed-in label for example) never is an error surface.
+ */
+const A11Y_ERROR_SURFACE_SELECTOR = '[role=alert], [role=alertdialog], [aria-live=assertive], .error, .form-error, [aria-invalid=true]';
+
+/**
+ * Reads role and accessible name from the first line of one Playwright aria snapshot, for
+ * example "- button \"Save\"" or "- link \"Home\":". An unnamed control yields an empty
+ * name ("- button:"), and a node outside the accessibility tree yields null.
+ */
+export function parseAriaSnapshotRoot(text) {
+  const line = String(text ?? '').split(String.fromCharCode(10))[0].trim();
+  if (!line.startsWith('-')) return null;
+  const match = /^-\s+([A-Za-z]+)(?:\s+"((?:[^"\\]|\\.)*)")?/.exec(line);
+  if (!match) return null;
+  const raw = match[2] === undefined ? '' : match[2].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  return { role: match[1], name: raw.replace(/\s+/g, ' ').trim() };
+}
+
+/** The submit control that measures focus recovery on one form page. */
+export function a11ySubmitControl(profile, pageId) {
+  if (pageId === 'login') return { mode: 'selector', value: profile?.login?.submit ?? null };
+  if (pageId === 'editor') return { mode: 'selector', value: profile?.editor?.submit ?? null };
+  if (pageId === 'categories') return { mode: 'label', value: profile?.categories?.create ?? null };
+  if (pageId === 'users') return { mode: 'label', value: profile?.users?.create ?? null };
+  return null;
+}
+
+/**
+ * Every visible button, link and form control must expose an accessible name that
+ * getByRole resolves. The name comes from Playwright's own accessibility computation (an
+ * aria snapshot of the element), and getByRole is then asked to locate role plus name, so a
+ * control that only looks named never passes.
+ */
+async function checkAccessibleNames(page) {
+  const interactive = page.locator(A11Y_INTERACTIVE_SELECTOR);
+  const total = await interactive.count();
+  if (total === 0) throw new Error('the page exposes no button, link or form control to inspect');
+  const unnamed = [];
+  const unresolved = [];
+  let inspected = 0;
+  let hidden = 0;
+  for (let index = 0; index < total; index += 1) {
+    const element = interactive.nth(index);
+    if (!(await element.isVisible().catch(() => false))) {
+      hidden += 1;
+      continue;
+    }
+    const signature = await element.evaluate((node) => {
+      const type = node.getAttribute('type');
+      const label = (node.getAttribute('aria-label') ?? node.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      return node.tagName.toLowerCase() + (type === null ? '' : '[' + type + ']') + (label === '' ? '' : ' "' + label + '"');
+    });
+    let snapshot;
+    try {
+      snapshot = await element.ariaSnapshot();
+    } catch (error) {
+      unnamed.push(signature + ' (no aria snapshot: ' + describeError(error) + ')');
+      continue;
+    }
+    const parsed = parseAriaSnapshotRoot(snapshot);
+    if (parsed === null || parsed.name === '') {
+      unnamed.push(signature);
+      continue;
+    }
+    let located = 0;
+    try {
+      located = await page.getByRole(parsed.role, { name: parsed.name, exact: true }).count();
+    } catch {
+      located = 0;
+    }
+    if (located < 1) unresolved.push(parsed.role + ' "' + parsed.name.slice(0, 40) + '" (' + signature + ')');
+    inspected += 1;
+  }
+  if (unnamed.length > 0) {
+    throw new Error(unnamed.length + ' visible control(s) expose no accessible name: ' + unnamed.slice(0, 3).join('; '));
+  }
+  if (unresolved.length > 0) {
+    throw new Error(unresolved.length + ' control(s) cannot be located by getByRole: ' + unresolved.slice(0, 3).join('; '));
+  }
+  if (inspected === 0) throw new Error('the page rendered no visible interactive control');
+  return inspected + ' visible control(s) carry a getByRole-resolvable name'
+    + (hidden === 0 ? '' : ' (' + hidden + ' hidden control(s) skipped)');
+}
+
+/**
+ * Tab must move focus from control to control: every stop is a different, rendered element
+ * inside the viewport. A page that traps focus on one element, skips rendered controls or
+ * moves focus off screen fails here.
+ */
+async function checkFocusOrder(page) {
+  const steps = [];
+  const seen = new Set();
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  // A page with fewer than three rendered controls cannot reach three stops, so the
+  // requirement is bounded by what the page actually renders instead of being invented.
+  const renderedControls = await page.evaluate((selector) => [...document.querySelectorAll(selector)]
+    .filter((node) => {
+      const rect = node.getBoundingClientRect();
+      const style = window.getComputedStyle(node);
+      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
+    }).length, A11Y_INTERACTIVE_SELECTOR);
+  const requiredStops = Math.min(A11Y_MIN_TAB_STOPS, Math.max(1, renderedControls));
+  for (let step = 0; step < A11Y_MAX_TAB_STEPS; step += 1) {
+    await page.keyboard.press('Tab');
+    const observed = await page.evaluate((selector) => {
+      const node = document.activeElement;
+      if (!node || node === document.body || node === document.documentElement) return { end: true };
+      // The document-order index keeps two identically labelled controls apart and makes a
+      // wrap back to the first control detectable.
+      const order = [...document.querySelectorAll(selector)];
+      const position = order.indexOf(node);
+      const rect = node.getBoundingClientRect();
+      const style = window.getComputedStyle(node);
+      const label = (node.getAttribute('aria-label') ?? node.getAttribute('name') ?? node.id ?? node.textContent ?? '')
+        .replace(/\s+/g, ' ').trim().slice(0, 40);
+      return {
+        end: false,
+        signature: String(position) + ':' + node.tagName.toLowerCase() + (node.id ? '#' + node.id : '') + (label === '' ? '' : ':' + label),
+        rendered: rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0',
+        inViewport: rect.bottom > 0 && rect.top < window.innerHeight + 1 && rect.right > 0 && rect.left < window.innerWidth + 1,
+      };
+    }, A11Y_INTERACTIVE_SELECTOR);
+    if (observed.end) break;
+    // A signature that repeats means focus wrapped out of the document or returned to an
+    // earlier control: the sequence ends there and the measured stops are what count.
+    if (seen.has(observed.signature)) break;
+    seen.add(observed.signature);
+    steps.push(observed);
+  }
+  if (seen.size < requiredStops) {
+    throw new Error('Tab reached only ' + seen.size + ' distinct control(s) of ' + renderedControls
+      + ' rendered, expected at least ' + requiredStops);
+  }
+  const invisible = steps.find((step) => !step.rendered);
+  if (invisible) throw new Error('Tab reached a control that is not rendered: ' + invisible.signature);
+  const offscreen = steps.find((step) => !step.inViewport);
+  if (offscreen) throw new Error('Tab reached a control outside the viewport: ' + offscreen.signature);
+  return 'Tab reached ' + seen.size + ' controls in order: ' + [...seen].slice(0, 6).join(', ');
+}
+
+/** Describes the active element and the error surfaces the form currently exposes. */
+async function measureSubmitFocus(page) {
+  return page.evaluate((surfaceSelector) => {
+    const describe = (node) => {
+      if (!node || node === document.body || node === document.documentElement) return null;
+      const label = (node.getAttribute('aria-label') ?? node.getAttribute('name') ?? node.id ?? node.textContent ?? '')
+        .replace(/\s+/g, ' ').trim().slice(0, 40);
+      return { tag: node.tagName.toLowerCase(), label };
+    };
+    const errorTexts = Array.from(document.querySelectorAll(surfaceSelector))
+      .map((node) => (node.innerText ?? '').replace(/\s+/g, ' ').trim())
+      .filter((text) => text !== '')
+      .slice(0, 3);
+    const invalidFields = Array.from(document.querySelectorAll('input, select, textarea'))
+      .filter((node) => {
+        try {
+          return node.matches(':invalid');
+        } catch {
+          return false;
+        }
+      })
+      .map(describe)
+      .filter((entry) => entry !== null);
+    return { active: describe(document.activeElement), errorTexts, invalidFields };
+  }, A11Y_ERROR_SURFACE_SELECTOR);
+}
+
+/** True when an error surface present on the page can actually receive focus. */
+async function probeFocusableErrorSurface(page) {
+  return page.evaluate((surfaceSelector) => {
+    const surfaces = Array.from(document.querySelectorAll(surfaceSelector));
+    for (const node of surfaces) {
+      if ((node.innerText ?? '').trim() === '') continue;
+      try {
+        node.focus();
+      } catch {
+        continue;
+      }
+      if (document.activeElement === node) {
+        return { ok: true, text: (node.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 100) };
+      }
+    }
+    return { ok: false, text: null };
+  }, A11Y_ERROR_SURFACE_SELECTOR);
+}
+
+/**
+ * Submits an empty form and requires the focus to land somewhere a keyboard user can find
+ * it: a form field, or an error surface that accepts focus. Focus merely staying on the
+ * submit button is not recovery.
+ */
+async function checkSubmitFocus(page, profile, pageId) {
+  const control = a11ySubmitControl(profile, pageId);
+  if (control === null || typeof control.value !== 'string' || control.value === '') {
+    throw new Error('no submit control is declared for the ' + pageId + ' page');
+  }
+  if (control.mode === 'label') await clickButtonByLabel(page, control.value);
+  else await page.locator(control.value).first().click();
+  let observed = null;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    observed = await measureSubmitFocus(page);
+    const fieldFocused = observed.active !== null && ['input', 'select', 'textarea'].includes(observed.active.tag);
+    if (fieldFocused || observed.errorTexts.length > 0) break;
+    await page.waitForTimeout(250);
+  }
+  const fieldFocused = observed.active !== null && ['input', 'select', 'textarea'].includes(observed.active.tag);
+  if (fieldFocused) {
+    return 'the invalid submit returned focus to the ' + observed.active.tag
+      + (observed.active.label === '' ? '' : ' ' + observed.active.label);
+  }
+  const errorPresent = observed.errorTexts.length > 0 || observed.invalidFields.length > 0;
+  const focusable = errorPresent ? await probeFocusableErrorSurface(page) : { ok: false, text: null };
+  if (focusable.ok) return 'the error surface accepts focus: ' + focusable.text;
+  const active = observed.active === null ? 'no element' : observed.active.tag + (observed.active.label === '' ? '' : ' ' + observed.active.label);
+  throw new Error('after the invalid submit focus stayed on ' + active
+    + (errorPresent
+      ? ' and no error surface accepts focus (' + observed.errorTexts.slice(0, 2).join('; ') + ')'
+      : ' and the form exposed no error surface'));
+}
+
+/** Measures horizontal overflow at 390x844 and keeps a screenshot as evidence. */
+async function checkMobileOverflow(page, outDir, pageId, evidence) {
+  await page.setViewportSize({ ...A11Y_MOBILE_VIEWPORT });
+  await page.evaluate(() => new Promise((settle) => requestAnimationFrame(() => requestAnimationFrame(settle))));
+  const measured = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const body = document.body;
+    const overflow = Math.max(doc.scrollWidth - doc.clientWidth, body ? body.scrollWidth - body.clientWidth : 0);
+    let widest = null;
+    if (overflow > 1) {
+      for (const node of Array.from(document.querySelectorAll('body *'))) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (rect.right <= doc.clientWidth + 1) continue;
+        if (widest === null || rect.right > widest.right) {
+          widest = {
+            right: Math.round(rect.right),
+            descriptor: node.tagName.toLowerCase() + (node.id ? '#' + node.id : ''),
+          };
+        }
+      }
+    }
+    return { scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth, widest };
+  });
+  const file = 'a11y-' + pageId + '-390x844.png';
+  try {
+    await page.screenshot({ path: join(outDir, file), fullPage: true });
+    if (!evidence.includes(file)) evidence.push(file);
+  } catch {
+    // A missing screenshot must never change the verdict.
+  }
+  await page.setViewportSize({ ...A11Y_DESKTOP_VIEWPORT });
+  if (measured.scrollWidth > measured.clientWidth + A11Y_OVERFLOW_TOLERANCE_PX) {
+    throw new Error('the page overflows horizontally at 390x844: scrollWidth ' + measured.scrollWidth
+      + ' > clientWidth ' + measured.clientWidth
+      + (measured.widest === null ? '' : ' (widest element ' + measured.widest.descriptor + ' reaches x=' + measured.widest.right + ')'));
+  }
+  return 'scrollWidth ' + measured.scrollWidth + ' <= clientWidth ' + measured.clientWidth + ' at 390x844';
+}
+
+/**
+ * Drives the key pages with Playwright and records one check per page/check pair. A launch
+ * failure fails every pair closed; a page that does not load fails its own pairs and the
+ * sweep continues, so the record always names what was measured.
+ */
+export async function runA11yChecks({
+  driver,
+  profile,
+  frontOrigin,
+  outDir,
+  timeoutMs = 120000,
+  credentials = null,
+} = {}) {
+  const startedAt = Date.now();
+  const budgetMs = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : 120000, 240000);
+  const actionTimeoutMs = Math.min(budgetMs, 30000);
+  const loadTimeoutMs = Math.min(budgetMs, 15000);
+  const checks = [];
+  const evidence = [];
+  const account = credentials ?? browserCredentials();
+  let browser;
+  try {
+    browser = await driver.launch({ headless: true });
+  } catch (error) {
+    const detail = 'chromium could not be launched for the a11y sweep: ' + describeError(error);
+    return { checks: a11yFailedChecks(detail), evidence, durationMs: Date.now() - startedAt, launchError: detail };
+  }
+  try {
+    const context = await browser.newContext({ viewport: { ...A11Y_DESKTOP_VIEWPORT } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(actionTimeoutMs);
+    // An invalid submit must never accept a destructive confirmation dialog.
+    page.on('dialog', (dialog) => {
+      Promise.resolve(dialog.dismiss()).catch(() => {});
+    });
+    const visit = async (path) => {
+      const response = await page.goto(frontOrigin + path, { waitUntil: 'domcontentloaded' });
+      if (response !== null && response.status() >= 400) throw new Error('the page answered ' + response.status());
+      await page.waitForSelector('main', { timeout: loadTimeoutMs }).catch(() => {});
+    };
+    const recordPageFailure = (pageId, detail) => {
+      for (const id of a11yPageChecks(pageId)) checks.push(a11yResult(pageId, id, 'fail', detail));
+    };
+    const runCheck = async (pageId, id, body) => {
+      try {
+        checks.push(a11yResult(pageId, id, 'pass', await body()));
+      } catch (error) {
+        checks.push(a11yResult(pageId, id, 'fail', describeError(error)));
+      }
+    };
+    const checkPage = async (pageId) => {
+      try {
+        await visit(A11Y_PAGE_PATHS[pageId]);
+      } catch (error) {
+        recordPageFailure(pageId, 'the ' + pageId + ' page did not load: ' + describeError(error));
+        return;
+      }
+      await runCheck(pageId, 'accessible-name', () => checkAccessibleNames(page));
+      await runCheck(pageId, 'focus-order', () => checkFocusOrder(page));
+      await runCheck(pageId, 'no-horizontal-overflow', () => checkMobileOverflow(page, outDir, pageId, evidence));
+      if (A11Y_FORM_PAGES.includes(pageId)) {
+        await runCheck(pageId, 'focus-after-submit', () => checkSubmitFocus(page, profile, pageId));
+      }
+    };
+    const signIn = async () => {
+      await visit(A11Y_PAGE_PATHS.login);
+      await page.waitForSelector(profile.login.email);
+      await page.fill(profile.login.email, account.email);
+      await page.fill(profile.login.credential, account.secret);
+      await page.click(profile.login.submit);
+      await page.waitForFunction(() => location.pathname === '/admin', undefined, { timeout: actionTimeoutMs });
+    };
+
+    await checkPage('login');
+    try {
+      await signIn();
+    } catch (error) {
+      const detail = 'the console sign-in failed, so no signed-in page was measured: ' + describeError(error);
+      for (const pageId of A11Y_PAGES) {
+        if (pageId !== 'login') recordPageFailure(pageId, detail);
+      }
+      return { checks, evidence, durationMs: Date.now() - startedAt, launchError: null };
+    }
+    for (const pageId of A11Y_PAGES) {
+      if (pageId !== 'login') await checkPage(pageId);
+    }
+    return { checks, evidence, durationMs: Date.now() - startedAt, launchError: null };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+/** Runs the a11y sweep over the live preview and always returns a section, never throwing. */
+async function runA11yScope({ tooling, profile, frontOrigin, outDir, timeoutMs }) {
+  const startedAt = Date.now();
+  try {
+    const result = await runA11yChecks({
+      driver: tooling?.driver,
+      profile,
+      frontOrigin,
+      outDir,
+      timeoutMs,
+    });
+    return buildA11yRecord({
+      checks: result.checks,
+      tooling,
+      evidence: [...result.evidence, 'a11y.json'],
+      durationMs: Date.now() - startedAt,
+      reason: result.launchError ?? null,
+    });
+  } catch (error) {
+    return buildA11yRecord({
+      checks: [],
+      tooling,
+      evidence: ['a11y.json'],
+      durationMs: Date.now() - startedAt,
+      reason: 'the a11y sweep failed: ' + describeError(error),
+    });
+  }
+}
+
 async function startBrowserPreview({ workspace, apiOrigin, outDir, readyTimeoutMs }) {
   const frontendDir = join(workspace, 'frontend');
   const viteCli = join(frontendDir, 'node_modules', 'vite', 'bin', 'vite.js');
@@ -2170,8 +2764,9 @@ async function stopBrowserPreview(preview, logPath) {
 }
 
 /**
- * Serves the built arm frontend and drives it with Playwright Chromium. Every browser
- * failure lands in the browser section of the record; nothing is skipped.
+ * Serves the built arm frontend, drives it with Playwright Chromium and then runs the
+ * partial a11y sweep over the same preview. Every browser failure lands in the browser
+ * section and every a11y failure in the a11y section of the record; nothing is skipped.
  */
 async function runBrowserScope({
   tooling,
@@ -2190,29 +2785,33 @@ async function runBrowserScope({
     semantics.push({ path, sha256: buffer === null ? null : sha256(buffer) });
   }
   const failedFlows = (detail) => BROWSER_FLOWS.map((id) => ({ id, status: 'fail', detail }));
-  if (!frontendBuild || frontendBuild.status !== 'pass') {
-    const reason = 'the frontend build did not pass, so no preview could serve the browser flows';
-    return buildBrowserRecord({
+  // A preview that never served measures neither the flows nor the a11y sweep: both
+  // sections fail closed with the same reason instead of disappearing.
+  const failClosed = (reason, { frontend = null, evidence = [] } = {}) => ({
+    browser: buildBrowserRecord({
       flows: failedFlows(reason),
       tooling,
-      frontend: frontendBuild ? { status: frontendBuild.status, dist: frontendBuild.dist ?? null } : null,
+      frontend,
       semantics,
-      evidence: [],
+      evidence,
       durationMs: Date.now() - startedAt,
       reason,
+    }),
+    a11y: buildA11yRecord({
+      checks: a11yFailedChecks(reason),
+      tooling,
+      evidence: [...evidence, 'a11y.json'],
+      durationMs: Date.now() - startedAt,
+      reason,
+    }),
+  });
+  if (!frontendBuild || frontendBuild.status !== 'pass') {
+    return failClosed('the frontend build did not pass, so no preview could serve the browser flows', {
+      frontend: frontendBuild ? { status: frontendBuild.status, dist: frontendBuild.dist ?? null } : null,
     });
   }
   if (!tooling?.driver) {
-    const reason = 'playwright chromium is unavailable, so no browser flow could run';
-    return buildBrowserRecord({
-      flows: failedFlows(reason),
-      tooling,
-      frontend: null,
-      semantics,
-      evidence: [],
-      durationMs: Date.now() - startedAt,
-      reason,
-    });
+    return failClosed('playwright chromium is unavailable, so no browser flow could run');
   }
   let preview = null;
   try {
@@ -2230,7 +2829,14 @@ async function runBrowserScope({
       outDir,
       timeoutMs,
     });
-    return buildBrowserRecord({
+    const a11y = await runA11yScope({
+      tooling,
+      profile,
+      frontOrigin: preview.origin,
+      outDir,
+      timeoutMs,
+    });
+    const browser = buildBrowserRecord({
       flows: checks.flows,
       tooling,
       frontend: {
@@ -2246,17 +2852,9 @@ async function runBrowserScope({
       durationMs: Date.now() - startedAt,
       reason: checks.launchError,
     });
+    return { browser, a11y };
   } catch (error) {
-    const reason = describeError(error);
-    return buildBrowserRecord({
-      flows: failedFlows(reason),
-      tooling,
-      frontend: null,
-      semantics,
-      evidence: ['browser-preview.log'],
-      durationMs: Date.now() - startedAt,
-      reason,
-    });
+    return failClosed(describeError(error), { evidence: ['browser-preview.log'] });
   } finally {
     await stopBrowserPreview(preview, join(outDir, 'browser-preview.log'));
   }
@@ -2965,6 +3563,7 @@ export async function runAcceptance(options) {
     hidden: [],
     full: null,
     browser: null,
+    a11y: null,
     production: null,
     browserTooling: null,
     tools: null,
@@ -3241,7 +3840,7 @@ export async function runAcceptance(options) {
       const frontendBuild = context.full?.items?.find((item) => item.id === 'frontend-build') ?? null;
       const profile = browserProfile(options.arm);
       log('arm ' + options.arm + ': ' + profile.arm + ' browser flows');
-      context.browser = await runBrowserScope({
+      const browserScope = await runBrowserScope({
         tooling: context.browserTooling,
         profile,
         repositoryRoot,
@@ -3251,9 +3850,14 @@ export async function runAcceptance(options) {
         frontendBuild,
         timeoutMs: options.timeoutMs,
       });
+      context.browser = browserScope.browser;
+      context.a11y = browserScope.a11y;
       await writeFile(join(outDir, 'browser.json'), JSON.stringify(context.browser, null, 2) + NEWLINE);
+      await writeFile(join(outDir, 'a11y.json'), JSON.stringify(context.a11y, null, 2) + NEWLINE);
       log('arm ' + options.arm + ': browser ' + context.browser.status
         + ' (' + context.browser.passed + ' passed, ' + context.browser.failed + ' failed)');
+      log('arm ' + options.arm + ': a11y partial ' + context.a11y.status
+        + ' (' + context.a11y.passed + ' passed, ' + context.a11y.failed + ' failed, axes ' + context.a11y.axes + ')');
     }
   } catch (error) {
     if (error instanceof RefusalError) {
@@ -3295,6 +3899,7 @@ export async function runAcceptance(options) {
     scope,
     full: context.full,
     browser: context.browser,
+    a11y: context.a11y,
     production: context.production,
     refusal,
     failure: failure ? { message: failure.message, details: failure.details ?? {} } : null,
@@ -3361,6 +3966,17 @@ export async function main(argv = process.argv.slice(2)) {
           })),
         }
         : null,
+      a11y: acceptance.a11y
+        ? {
+          status: acceptance.a11y.status,
+          partial: acceptance.a11y.partial,
+          axes: acceptance.a11y.axes,
+          passed: acceptance.a11y.passed,
+          failed: acceptance.a11y.failed,
+          checks: acceptance.a11y.checks.length,
+          failing: acceptance.a11y.failing,
+        }
+        : null,
       formal: acceptance.formal,
       independentReview: acceptance.independentReview,
       acceptance: acceptancePath,
@@ -3377,6 +3993,14 @@ export async function main(argv = process.argv.slice(2)) {
       }
       for (const flow of acceptance.browser?.flows ?? []) {
         console.log('  browser/' + flow.id + ': ' + flow.status + (flow.status === 'pass' ? '' : ' -- ' + (flow.detail ?? '')));
+      }
+      if (acceptance.a11y) {
+        console.log('  a11y (partial ' + acceptance.a11y.cmsRequirement + ', axes ' + acceptance.a11y.axes + '): '
+          + acceptance.a11y.status + ' (' + acceptance.a11y.passed + ' passed, ' + acceptance.a11y.failed + ' failed)');
+        for (const check of acceptance.a11y.checks) {
+          if (check.status === 'pass') continue;
+          console.log('    a11y/' + check.page + '/' + check.id + ': fail -- ' + (check.detail ?? ''));
+        }
       }
       console.log('acceptance ' + acceptancePath);
       if (summary.refusal) console.log('refused: ' + summary.refusal);
