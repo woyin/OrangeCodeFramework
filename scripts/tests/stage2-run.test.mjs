@@ -208,6 +208,64 @@ function providerModule(fixture, { model = 'fake/model-1' } = {}) {
   return { path, logPath };
 }
 
+/** Host-injected provider for execute tests: it records import and run side effects only. */
+function executeProviderModule(fixture, { model = 'fake/model-1', fail = false } = {}) {
+  const path = join(fixture.dir, 'execute-provider.mjs');
+  const logPath = join(fixture.dir, 'execute-provider.log');
+  writeFileSync(path, [
+    "import { appendFileSync } from 'node:fs';",
+    'const log = ' + JSON.stringify(logPath) + ';',
+    'const record = (line) => appendFileSync(log, line + String.fromCharCode(10));',
+    'export const provider = {',
+    "  providerId: 'test',",
+    "  provider: 'test-host',",
+    '  model: ' + JSON.stringify(model) + ',',
+    '  maxInputTokens: 1000,',
+    '  maxOutputTokens: 100,',
+    '  promptOverheadTokens: 10,',
+    '  async run() {',
+    '    record("run");',
+    ...(fail ? ["    throw new Error('provider exploded');"] : ["    return { text: 'matched' };"]),
+    '  },',
+    '};',
+    'record("import");',
+  ].join('\n') + '\n');
+  return { path, logPath };
+}
+
+function writePlan(fixture, frozenPlan, name = 'plan.json', mutate) {
+  const value = JSON.parse(JSON.stringify(frozenPlan));
+  if (mutate !== undefined) mutate(value);
+  const path = join(fixture.dir, name);
+  writeFileSync(path, json(value));
+  return path;
+}
+
+function executeArgs(fixture, {
+  planPath, cellId, qualification, approval, provider, providerFreezePath, out, dryRun = false,
+}) {
+  return [
+    'execute',
+    ...(planPath === undefined ? [] : ['--plan', planPath]),
+    ...(cellId === undefined ? [] : ['--cell', cellId]),
+    '--manifest', fixture.manifestPath,
+    ...(qualification === undefined ? [] : ['--qualification', qualification]),
+    ...(approval === undefined ? [] : ['--budget-approval', approval]),
+    ...(providerFreezePath === undefined ? [] : ['--provider-freeze', providerFreezePath]),
+    ...(provider === undefined ? [] : ['--provider-module', provider]),
+    '--out', out,
+    ...(dryRun ? ['--dry-run'] : []),
+  ];
+}
+
+/** A cell whose arm/task/repetition maps onto a frozen pilot run id. */
+function pilotMappedCell(frozenPlan) {
+  const cell = frozenPlan.cells.find((candidate) => candidate.arm === 'B'
+    && candidate.taskId === 'T06' && candidate.repetition === 1);
+  assert.ok(cell, 'fixture plan must contain the B/T06/1 cell');
+  return cell;
+}
+
 function cli(args) {
   const result = spawnSync(process.execPath, [script, ...args], { cwd: repo, encoding: 'utf8', timeout: 120000 });
   assert.ifError(result.error);
@@ -545,6 +603,175 @@ test('a budget approval signed for another plan is refused', (t) => {
   }));
   assert.equal(result.status, 3, result.stdout);
   assert.match(result.stdout, /an approval never carries over to a different plan/);
+});
+
+test('execute refuses to import the provider module when a gate is missing', (t) => {
+  const fixture = freeze(t);
+  const provider = executeProviderModule(fixture);
+  const freezePath = providerFreeze(fixture);
+  const frozenPlan = plan(fixture, freezePath);
+  const planPath = writePlan(fixture, frozenPlan);
+  const qualification = qualificationRecord(fixture);
+  const approval = approvalRecord(fixture, () => {}, frozenPlan);
+  const cellId = pilotMappedCell(frozenPlan).cellId;
+  const cases = [
+    ['missing-qualification', { qualification: undefined, approval, providerFreezePath: freezePath, provider: provider.path }],
+    ['missing-approval', { qualification, approval: undefined, providerFreezePath: freezePath, provider: provider.path }],
+    ['missing-provider-freeze', { qualification, approval, providerFreezePath: undefined, provider: provider.path }],
+    ['missing-provider-module', { qualification, approval, providerFreezePath: freezePath, provider: undefined }],
+  ];
+  for (const [name, records] of cases) {
+    const out = join(fixture.dir, 'execute-refused-' + name);
+    const result = cli(executeArgs(fixture, {
+      planPath, cellId, ...records, out,
+    }));
+    assert.equal(result.status, 3, name + ': ' + result.stdout);
+    assert.match(result.stdout, /refused /, name);
+    assert.equal(existsSync(provider.logPath), false, name + ' must not import the provider module');
+    const refusal = JSON.parse(readFileSync(join(out, 'refusal.json'), 'utf8'));
+    assert.equal(refusal.ready, false, name);
+    assert.ok(refusal.blockers.length > 0, name);
+  }
+});
+
+test('execute --dry-run checks the gates and cell without importing or running the provider', (t) => {
+  const fixture = freeze(t);
+  const provider = executeProviderModule(fixture);
+  const freezePath = providerFreeze(fixture);
+  const frozenPlan = plan(fixture, freezePath);
+  const planPath = writePlan(fixture, frozenPlan);
+  const cell = pilotMappedCell(frozenPlan);
+  const out = join(fixture.dir, 'execute-dry');
+  const result = cli(executeArgs(fixture, {
+    planPath,
+    cellId: cell.cellId,
+    qualification: qualificationRecord(fixture),
+    approval: approvalRecord(fixture, () => {}, frozenPlan),
+    providerFreezePath: freezePath,
+    provider: provider.path,
+    out,
+    dryRun: true,
+  }));
+  assert.equal(result.status, 0, result.stdout);
+  const written = JSON.parse(readFileSync(join(out, 'dry-run.json'), 'utf8'));
+  assert.equal(written.mode, 'execute');
+  assert.equal(written.ready, true);
+  assert.equal(written.providerLoaded, false);
+  assert.equal(written.modelCalls, 0);
+  assert.equal(written.cell.cellId, cell.cellId);
+  assert.equal(written.cell.runId, 'pilot-B-T06-1');
+  assert.deepEqual(written.blockers, []);
+  assert.deepEqual(written.gates.map((gate) => [gate.gate, gate.ok]), [
+    ['d2-manifest', true],
+    ['independent-qualification', true],
+    ['budget-approval', true],
+    ['trusted-provider', true],
+  ]);
+  assert.equal(existsSync(provider.logPath), false, 'a dry run must not import or run the provider');
+});
+
+test('execute refuses a cell that is missing from the plan or duplicated in it', (t) => {
+  const fixture = freeze(t);
+  const provider = executeProviderModule(fixture);
+  const freezePath = providerFreeze(fixture);
+  const frozenPlan = plan(fixture, freezePath);
+  const planPath = writePlan(fixture, frozenPlan);
+  const cell = pilotMappedCell(frozenPlan);
+  const qualification = qualificationRecord(fixture);
+  const approval = approvalRecord(fixture, () => {}, frozenPlan);
+
+  const missingOut = join(fixture.dir, 'execute-missing-cell');
+  const missing = cli(executeArgs(fixture, {
+    planPath,
+    cellId: 'stage2-missing-cell',
+    qualification,
+    approval,
+    providerFreezePath: freezePath,
+    provider: provider.path,
+    out: missingOut,
+  }));
+  assert.equal(missing.status, 3, missing.stdout);
+  assert.match(missing.stdout, /refused: cell: cell stage2-missing-cell is not part of plan/);
+  assert.equal(existsSync(provider.logPath), false, 'a missing cell must not import the provider');
+
+  const duplicatePath = writePlan(fixture, frozenPlan, 'plan-duplicate.json', (value) => {
+    value.cells.push({ ...cell });
+  });
+  const duplicateOut = join(fixture.dir, 'execute-duplicate-cell');
+  const duplicate = cli(executeArgs(fixture, {
+    planPath: duplicatePath,
+    cellId: cell.cellId,
+    qualification,
+    approval,
+    providerFreezePath: freezePath,
+    provider: provider.path,
+    out: duplicateOut,
+    dryRun: true,
+  }));
+  assert.equal(duplicate.status, 3, duplicate.stdout);
+  assert.match(duplicate.stdout, /refused: cell: cell .* appears 2 times in plan/);
+  assert.equal(existsSync(provider.logPath), false, 'a duplicated cell must not import the provider');
+});
+
+test('execute runs one gated cell through the injected provider and writes a cell receipt', (t) => {
+  const fixture = freeze(t);
+  const provider = executeProviderModule(fixture);
+  const freezePath = providerFreeze(fixture);
+  const frozenPlan = plan(fixture, freezePath);
+  const planPath = writePlan(fixture, frozenPlan);
+  const cell = pilotMappedCell(frozenPlan);
+  const out = join(fixture.dir, 'execute-success');
+  const result = cli(executeArgs(fixture, {
+    planPath,
+    cellId: cell.cellId,
+    qualification: qualificationRecord(fixture),
+    approval: approvalRecord(fixture, () => {}, frozenPlan),
+    providerFreezePath: freezePath,
+    provider: provider.path,
+    out,
+  }));
+  assert.equal(result.status, 0, result.stdout);
+  const receipt = JSON.parse(readFileSync(join(out, 'receipt.json'), 'utf8'));
+  assert.equal(receipt.planId, frozenPlan.planId);
+  assert.equal(receipt.cellId, cell.cellId);
+  assert.equal(receipt.runId, 'pilot-B-T06-1');
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.provider.model, 'fake/model-1');
+  assert.equal(receipt.provider.provider, 'test-host');
+  assert.equal(typeof receipt.usage.inputTokens, 'number');
+  assert.equal(typeof receipt.usage.outputTokens, 'number');
+  assert.equal(typeof receipt.usage.toolCalls, 'number');
+  assert.ok(receipt.live.summaryPath !== null);
+  assert.equal(existsSync(join(repo, receipt.live.summaryPath)), true);
+  const calls = readFileSync(provider.logPath, 'utf8').trim().split('\n');
+  assert.deepEqual(calls, ['import', 'run']);
+});
+
+test('execute records a provider failure in the receipt without retrying', (t) => {
+  const fixture = freeze(t);
+  const provider = executeProviderModule(fixture, { fail: true });
+  const freezePath = providerFreeze(fixture);
+  const frozenPlan = plan(fixture, freezePath);
+  const planPath = writePlan(fixture, frozenPlan);
+  const cell = pilotMappedCell(frozenPlan);
+  const out = join(fixture.dir, 'execute-failure');
+  const result = cli(executeArgs(fixture, {
+    planPath,
+    cellId: cell.cellId,
+    qualification: qualificationRecord(fixture),
+    approval: approvalRecord(fixture, () => {}, frozenPlan),
+    providerFreezePath: freezePath,
+    provider: provider.path,
+    out,
+  }));
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /provider exploded/);
+  const receipt = JSON.parse(readFileSync(join(out, 'receipt.json'), 'utf8'));
+  assert.notEqual(receipt.status, 'completed');
+  assert.match(receipt.error.message, /provider exploded/);
+  assert.match(receipt.reason, /provider exploded/);
+  const calls = readFileSync(provider.logPath, 'utf8').trim().split('\n');
+  assert.deepEqual(calls, ['import', 'run'], 'a failed cell must not be retried');
 });
 
 test('a resealed archive sha256 or a broken manifest self hash refuses the d2-manifest gate', (t) => {

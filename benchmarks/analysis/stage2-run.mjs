@@ -16,18 +16,19 @@
 // only, so an unfrozen model is refused rather than priced by guesswork.
 // --dry-run writes the plan and the refusal record, imports no provider module and makes no model call.
 //
-// The skeleton deliberately stops short of scoring: it expands cells, enforces each cell's frozen
-// ceilings through the shared pilot budget gate, records one receipt per cell and always reports
-// label "not-formal", because prompt assembly, workspace preparation, scoring and the independent
-// analysis are not implemented here. Evidence is never replaced: a real run claims a fresh --out and
-// refuses a directory that already holds Stage-2 evidence.
+// The execute subcommand runs a single pre-planned cell through the controlled live pilot entry after
+// the same four gates pass. It validates the cell against the supplied plan, writes one cell receipt
+// and never imports the provider module before every gate has passed. The plan mode also exists as the
+// earlier skeleton. Scoring, the independent analysis and the formal label remain outside this tool:
+// every receipt and summary reports label "not-formal". Evidence is never replaced: a real run claims
+// a fresh --out and refuses a directory that already holds Stage-2 evidence.
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { runPilotBudgeted } from '../../scripts/pilot-budget.mjs';
-import { validateProvider } from '../../scripts/pilot-live.mjs';
+import { runLivePilot, validateProvider } from '../../scripts/pilot-live.mjs';
 import { PROVIDER_FREEZE_KIND, planStage2 } from './stage2-plan.mjs';
 import {
   BUDGET_APPROVAL_KIND,
@@ -45,6 +46,8 @@ export const DRY_RUN_KIND = 'stage2-run-dry-run';
 export const REFUSAL_KIND = 'stage2-run-refusal';
 export const SUMMARY_KIND = 'stage2-run-summary';
 export const CLAIM_KIND = 'stage2-run-claim';
+export const EXECUTE_DRY_RUN_KIND = 'stage2-run-execute-dry-run';
+export const CELL_RECEIPT_KIND = 'stage2-cell-receipt';
 export const EXIT = Object.freeze({ ok: 0, gate: 1, usage: 2, refusal: 3 });
 export const GATES = Object.freeze(['d2-manifest', 'independent-qualification', 'budget-approval', 'trusted-provider']);
 export const SKELETON_BLOCKER = 'executor skeleton: prompt assembly, workspace preparation, cell scoring and the '
@@ -109,6 +112,23 @@ function reproduceCommand(paths, outDir, extra) {
   const proposal = paths.proposalPath === undefined
     ? []
     : ['--proposal ' + show(paths.proposalPath)];
+  const tail = extra === undefined ? '' : extra;
+  if (paths.planPath !== undefined) {
+    return [
+      'node benchmarks/analysis/stage2-run.mjs',
+      'execute',
+      '--plan ' + show(paths.planPath),
+      '--cell ' + (paths.cellId === undefined ? '<required>' : paths.cellId),
+      '--manifest ' + show(paths.manifestPath),
+      ...proposal,
+      '--qualification ' + show(paths.qualificationPath),
+      '--budget-approval ' + show(paths.approvalPath),
+      '--provider-freeze ' + show(paths.providerFreezePath),
+      '--provider-module ' + show(paths.providerModulePath),
+      '--out ' + posixFrom(paths.root, outDir),
+      tail,
+    ].filter((part) => part !== '').join(' ');
+  }
   return [
     'node benchmarks/analysis/stage2-run.mjs',
     '--manifest ' + show(paths.manifestPath),
@@ -118,7 +138,7 @@ function reproduceCommand(paths, outDir, extra) {
     '--provider-module ' + show(paths.providerModulePath),
     ...(paths.providerFreezePath === undefined ? [] : ['--provider-freeze ' + show(paths.providerFreezePath)]),
     '--out ' + posixFrom(paths.root, outDir),
-    extra === undefined ? '' : extra,
+    tail,
   ].filter((part) => part !== '').join(' ');
 }
 
@@ -238,7 +258,7 @@ function normalizeProvider(raw) {
  * module whose model is that frozen model.
  */
 export async function gateTrustedProvider({
-  root, path, providerFreezePath, plan, dryRun, outDir, paths,
+  root, path, providerFreezePath, plan, dryRun, outDir, paths, deferImport = false,
 }) {
   const reproduce = reproduceCommand(paths, outDir, dryRun ? '--dry-run' : undefined);
   const freezeHint = 'freeze the provider, model and both unit prices in a ' + PROVIDER_FREEZE_KIND
@@ -275,9 +295,15 @@ export async function gateTrustedProvider({
   } catch (error) {
     return gateFail('trusted-provider', error.message, reproduce, hint);
   }
-  if (dryRun) {
+  if (dryRun || deferImport) {
+    // The module is only inspected for presence here. Importing it is deferred until every gate has
+    // passed, so a refusal on an earlier gate can never execute provider module side effects.
     return gateOk('trusted-provider', {
-      module: file.display, loaded: false, model: null, providerFreeze: freeze.record,
+      module: file.display,
+      loaded: false,
+      model: null,
+      providerFreeze: freeze.record,
+      private: { moduleAbsolute: file.absolute, moduleDisplay: file.display, frozenModel, freeze },
     });
   }
   let namespace;
@@ -299,6 +325,54 @@ export async function gateTrustedProvider({
     providerFreeze: freeze.record,
     private: { provider },
   });
+}
+
+/**
+ * Import and validate the host-injected provider module once every gate has passed.
+ *
+ * The dynamic import lives here, after the gate verdict, rather than inside gate evaluation. A missing
+ * qualification, approval or freeze record therefore exits 3 without ever loading provider code, and a
+ * --dry-run never calls this function at all.
+ */
+export async function loadTrustedProvider(gate, { root, paths, outDir, dryRun = false }) {
+  if (gate === undefined) {
+    return gateFail('trusted-provider', 'the trusted provider gate was not evaluated',
+      reproduceCommand(paths, outDir), 'supply the four required gate records before importing a provider');
+  }
+  if (!gate.ok) return gate;
+  if (dryRun) return gate;
+  if (gate.loaded === true && gate.private?.provider !== undefined) return gate;
+  const file = gate.private?.moduleAbsolute;
+  const frozenModel = gate.private?.frozenModel;
+  const reproduce = reproduceCommand(paths, outDir);
+  const hint = 'inject the trusted provider module from the host process; it must export a provider whose model is '
+    + frozenModel + ' (the model named by the frozen provider record)';
+  if (typeof file !== 'string' || typeof frozenModel !== 'string') {
+    return gateFail('trusted-provider', 'the trusted provider gate carries no deferred module to load', reproduce, hint);
+  }
+  let namespace;
+  try {
+    namespace = await import(pathToFileURL(file).href);
+  } catch (error) {
+    return gateFail('trusted-provider', 'provider module ' + gate.module + ' failed to load: ' + error.message, reproduce, hint);
+  }
+  let provider;
+  try {
+    provider = validateProvider(namespace.provider ?? namespace.default);
+  } catch (error) {
+    return gateFail('trusted-provider', error.message, reproduce, hint);
+  }
+  if (provider.model !== frozenModel) {
+    return gateFail('trusted-provider', 'injected provider model ' + provider.model + ' is not the frozen model '
+      + frozenModel + '; a paid run may never substitute an unpriced model', reproduce, hint);
+  }
+  return {
+    ...gate,
+    loaded: true,
+    model: provider.model,
+    provider: provider.provider + '/' + provider.providerId,
+    private: { provider },
+  };
 }
 
 /** Strip the non-serializable parts of a gate result before it becomes evidence. */
@@ -466,6 +540,7 @@ export async function runStage2(options) {
       dryRun,
       outDir,
       paths,
+      deferImport: true,
     }));
   }
   const ready = gates.every((gate) => gate.ok);
@@ -503,7 +578,21 @@ export async function runStage2(options) {
     return { exitCode: EXIT.refusal, ready: false, gates, plan, artifacts, receipts: null };
   }
 
-  const provider = gates.find((gate) => gate.gate === 'trusted-provider').private.provider;
+  const trustedIndex = gates.findIndex((gate) => gate.gate === 'trusted-provider');
+  const loadedGate = await loadTrustedProvider(gates[trustedIndex], { root, paths, outDir, dryRun: false });
+  gates[trustedIndex] = loadedGate;
+  if (!loadedGate.ok) {
+    artifacts.push(writeArtifact(root, outDir, 'refusal.json', {
+      schemaVersion: RUN_SCHEMA_VERSION,
+      kind: REFUSAL_KIND,
+      planId: plan?.planId ?? null,
+      ready: false,
+      gates: serializeGates(gates),
+      blockers: ['trusted-provider: ' + loadedGate.reason],
+    }));
+    return { exitCode: EXIT.refusal, ready: false, gates, plan, artifacts, receipts: null };
+  }
+  const provider = loadedGate.private.provider;
   const receipts = await executeStage2Plan({ plan, provider });
   const failed = receipts.filter((receipt) => receipt.status !== 'completed');
   const totals = receipts.reduce((accumulated, receipt) => ({
@@ -543,18 +632,365 @@ export async function runStage2(options) {
   };
 }
 
+/**
+ * Derive the pilot run id a Stage-2 cell executes.
+ *
+ * A plan cell may carry an explicit run id; otherwise the frozen arm/task/repetition triple maps to the
+ * same id the live pilot uses, so the cell receipt and the live evidence name one run.
+ */
+export function runIdForCell(cell) {
+  if (cell !== null && typeof cell === 'object' && typeof cell.runId === 'string' && cell.runId.length > 0) {
+    return cell.runId;
+  }
+  return 'pilot-' + cell.arm + '-' + cell.taskId + '-' + cell.repetition;
+}
+
+/** Find one cell in the supplied plan and refuse a missing or duplicated id. */
+export function selectPlanCell(plan, cellId) {
+  if (plan === null || typeof plan !== 'object' || Array.isArray(plan)) {
+    return { ok: false, reason: 'plan must be a JSON object with a cells array' };
+  }
+  if (!Array.isArray(plan.cells)) {
+    return { ok: false, reason: 'plan.cells must be an array of cells' };
+  }
+  const matches = plan.cells.filter((cell) => cell !== null && typeof cell === 'object' && cell.cellId === cellId);
+  if (matches.length === 0) {
+    return { ok: false, reason: 'cell ' + cellId + ' is not part of plan ' + String(plan.planId) };
+  }
+  if (matches.length > 1) {
+    return {
+      ok: false,
+      reason: 'cell ' + cellId + ' appears ' + matches.length + ' times in plan ' + String(plan.planId)
+        + '; a cell must appear exactly once',
+    };
+  }
+  const cell = matches[0];
+  for (const key of ['experiment', 'arm', 'taskId']) {
+    if (typeof cell[key] !== 'string' || cell[key].length === 0) {
+      return { ok: false, reason: 'cell ' + cellId + ' is missing a non-empty ' + key };
+    }
+  }
+  if (!Number.isSafeInteger(cell.repetition) || cell.repetition < 1) {
+    return { ok: false, reason: 'cell ' + cellId + ' must have a positive integer repetition' };
+  }
+  return { ok: true, cell };
+}
+
+const finiteOrNull = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const countOrZero = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+
+function usageFromSummary(summary) {
+  const inputTokens = countOrZero(summary?.inputTokens);
+  const outputTokens = countOrZero(summary?.outputTokens);
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: countOrZero(summary?.totalTokens ?? inputTokens + outputTokens),
+    cachedInputTokens: finiteOrNull(summary?.cachedInputTokens),
+    reasoningTokens: finiteOrNull(summary?.reasoningTokens),
+    costUsd: finiteOrNull(summary?.costUsd),
+    toolCalls: countOrZero(summary?.toolCalls),
+    rounds: countOrZero(summary?.rounds),
+    wallMs: countOrZero(summary?.wallMs),
+  };
+}
+
+const displayPath = (root, path) => {
+  if (typeof path !== 'string') return null;
+  const rel = posixFrom(root, resolve(path));
+  return rel.startsWith('..') || isAbsolute(rel) ? path : rel;
+};
+
+/**
+ * Execute one Stage-2 cell through the controlled live pilot entry and build its receipt.
+ *
+ * runLivePilot owns the workspace preparation, the frozen pilot budget gate and the provider session, so
+ * this path cannot spend outside a verified entry. A provider refusal or error is recorded in the
+ * receipt and returned to the caller: the run is never retried and the error is never discarded.
+ */
+export async function executeStage2SingleCell({ root = repo, plan, cell, provider, outDir }) {
+  const runId = runIdForCell(cell);
+  const liveDir = join(outDir, 'live', cell.cellId);
+  let summary = null;
+  let caught = null;
+  const live = { summaryPath: null, recordPath: null, evalPath: null };
+  try {
+    const outcome = await runLivePilot(runId, { provider, outDir: liveDir });
+    summary = outcome.summary;
+    live.summaryPath = displayPath(root, outcome.summaryPath);
+    live.recordPath = displayPath(root, outcome.recordPath);
+    live.evalPath = displayPath(root, outcome.evalPath);
+  } catch (error) {
+    caught = error;
+    if (typeof error.summaryPath === 'string') {
+      live.summaryPath = displayPath(root, error.summaryPath);
+      try {
+        summary = JSON.parse(readFileSync(error.summaryPath, 'utf8'));
+      } catch {
+        summary = null;
+      }
+    }
+    if (typeof error.recordPath === 'string') live.recordPath = displayPath(root, error.recordPath);
+  }
+  const status = summary?.status ?? 'failed';
+  const receipt = {
+    schemaVersion: RUN_SCHEMA_VERSION,
+    kind: CELL_RECEIPT_KIND,
+    planId: plan.planId,
+    cellId: cell.cellId,
+    runId,
+    experiment: cell.experiment,
+    arm: cell.arm,
+    taskId: cell.taskId,
+    repetition: cell.repetition,
+    provider: {
+      provider: provider.provider,
+      providerId: provider.providerId,
+      model: provider.model,
+      frozen: true,
+    },
+    status,
+    reason: caught === null ? (summary?.reason ?? null) : caught.message,
+    error: caught === null
+      ? null
+      : { name: caught.name, message: caught.message, code: caught.exitCode ?? caught.code ?? null },
+    usage: usageFromSummary(summary),
+    live,
+  };
+  return { receipt, error: caught };
+}
+
+/**
+ * Execute one cell from a supplied plan after all four gates pass.
+ *
+ * Ordering is deliberate: gates are evaluated without importing the provider module, then the plan and
+ * cell are validated, then a dry run stops, and only after all of that is the module dynamically
+ * imported and the single cell run. Any failure before execution exits 3.
+ */
+export async function runStage2Execute(options) {
+  const root = options.root ?? repo;
+  if (options.outDir === undefined) throw new Stage2RunError('--out <dir> is required');
+  if (options.planPath === undefined) throw new Stage2RunError('--plan <plan.json> is required');
+  if (typeof options.cellId !== 'string' || options.cellId.length === 0) {
+    throw new Stage2RunError('--cell <cellId> is required');
+  }
+  if (options.manifestPath === undefined) {
+    throw new Stage2RunError('--manifest <arm-snapshot-manifest.json> is required');
+  }
+  const outDir = resolve(root, options.outDir);
+  const dryRun = options.dryRun === true;
+  const paths = {
+    root,
+    planPath: options.planPath,
+    cellId: options.cellId,
+    proposalPath: options.proposalPath,
+    manifestPath: options.manifestPath,
+    qualificationPath: options.qualificationPath,
+    approvalPath: options.approvalPath,
+    providerModulePath: options.providerModulePath,
+    providerFreezePath: options.providerFreezePath,
+  };
+  if (dryRun) {
+    if (existsSync(join(outDir, 'claim.json'))) {
+      throw new Stage2RunError('refusing to write a dry run into a directory that already holds Stage-2 evidence: ' + outDir);
+    }
+    mkdirSync(outDir, { recursive: true });
+  } else {
+    claimOutputDir(outDir);
+  }
+  const gates = [];
+  const manifestGate = gateFrozenManifest({
+    root,
+    proposalPath: paths.proposalPath,
+    manifestPath: paths.manifestPath,
+    providerFreezePath: paths.providerFreezePath,
+    outDir,
+    paths,
+  });
+  gates.push(manifestGate);
+  const verifiedPlan = manifestGate.plan ?? null;
+  if (verifiedPlan === null) {
+    for (const gate of GATES.slice(1)) {
+      gates.push(gateFail(gate, 'not evaluated: the D2 freeze manifest did not verify',
+        reproduceCommand(paths, outDir, dryRun ? '--dry-run' : undefined)));
+    }
+  } else {
+    gates.push(gateIndependentQualification({ root, path: paths.qualificationPath, plan: verifiedPlan, outDir, paths }));
+    gates.push(gateBudgetApproval({ root, path: paths.approvalPath, plan: verifiedPlan, outDir, paths }));
+    gates.push(await gateTrustedProvider({
+      root,
+      path: paths.providerModulePath,
+      providerFreezePath: paths.providerFreezePath,
+      plan: verifiedPlan,
+      dryRun,
+      outDir,
+      paths,
+      deferImport: true,
+    }));
+  }
+  let ready = gates.every((gate) => gate.ok);
+  const blockers = gates.filter((gate) => !gate.ok).map((gate) => gate.gate + ': ' + gate.reason);
+  const artifacts = [];
+  let suppliedPlan = null;
+  let selectedCell = null;
+  if (ready) {
+    let planRecord = null;
+    try {
+      planRecord = readRecord(root, paths.planPath, 'stage2 plan');
+    } catch (error) {
+      ready = false;
+      blockers.push('plan: ' + error.message);
+    }
+    if (planRecord !== null) {
+      suppliedPlan = planRecord.value;
+      if (suppliedPlan === null || typeof suppliedPlan !== 'object' || Array.isArray(suppliedPlan)) {
+        ready = false;
+        blockers.push('plan: supplied plan must be a JSON object');
+      } else {
+        const selection = selectPlanCell(suppliedPlan, paths.cellId);
+        if (!selection.ok) {
+          ready = false;
+          blockers.push('cell: ' + selection.reason);
+        } else {
+          selectedCell = selection.cell;
+          if (suppliedPlan.planId !== verifiedPlan.planId) {
+            ready = false;
+            selectedCell = null;
+            blockers.push('plan: plan id ' + String(suppliedPlan.planId)
+              + ' does not match the verified plan ' + verifiedPlan.planId);
+          }
+        }
+      }
+    }
+  }
+  if (dryRun) {
+    artifacts.push(writeArtifact(root, outDir, 'dry-run.json', {
+      schemaVersion: RUN_SCHEMA_VERSION,
+      kind: EXECUTE_DRY_RUN_KIND,
+      mode: 'execute',
+      planId: suppliedPlan?.planId ?? verifiedPlan?.planId ?? null,
+      cellId: paths.cellId,
+      cell: selectedCell === null
+        ? null
+        : {
+          cellId: selectedCell.cellId,
+          experiment: selectedCell.experiment,
+          arm: selectedCell.arm,
+          taskId: selectedCell.taskId,
+          repetition: selectedCell.repetition,
+          runId: runIdForCell(selectedCell),
+        },
+      ready,
+      modelCalls: 0,
+      providerLoaded: false,
+      provider: {
+        frozen: verifiedPlan?.protocol.provider.frozen ?? null,
+        model: verifiedPlan?.protocol.provider.model ?? null,
+      },
+      gates: serializeGates(gates),
+      blockers,
+      notes: 'An execute dry run checks the four gates and the cell selection only. It imports no provider module and makes no model call.',
+    }));
+    return {
+      exitCode: ready ? EXIT.ok : EXIT.refusal,
+      ready,
+      gates,
+      plan: suppliedPlan ?? verifiedPlan,
+      artifacts,
+      receipts: null,
+      cell: selectedCell,
+      blockers,
+    };
+  }
+  if (!ready) {
+    artifacts.push(writeArtifact(root, outDir, 'refusal.json', {
+      schemaVersion: RUN_SCHEMA_VERSION,
+      kind: REFUSAL_KIND,
+      mode: 'execute',
+      planId: suppliedPlan?.planId ?? verifiedPlan?.planId ?? null,
+      cellId: paths.cellId,
+      ready: false,
+      gates: serializeGates(gates),
+      blockers,
+    }));
+    return {
+      exitCode: EXIT.refusal,
+      ready: false,
+      gates,
+      plan: suppliedPlan ?? verifiedPlan,
+      artifacts,
+      receipts: null,
+      cell: selectedCell,
+      blockers,
+    };
+  }
+  const trustedIndex = gates.findIndex((gate) => gate.gate === 'trusted-provider');
+  const loadedGate = await loadTrustedProvider(gates[trustedIndex], { root, paths, outDir, dryRun: false });
+  gates[trustedIndex] = loadedGate;
+  if (!loadedGate.ok) {
+    const gateBlockers = ['trusted-provider: ' + loadedGate.reason];
+    artifacts.push(writeArtifact(root, outDir, 'refusal.json', {
+      schemaVersion: RUN_SCHEMA_VERSION,
+      kind: REFUSAL_KIND,
+      mode: 'execute',
+      planId: suppliedPlan.planId,
+      cellId: selectedCell.cellId,
+      ready: false,
+      gates: serializeGates(gates),
+      blockers: gateBlockers,
+    }));
+    return {
+      exitCode: EXIT.refusal,
+      ready: false,
+      gates,
+      plan: suppliedPlan,
+      artifacts,
+      receipts: null,
+      cell: selectedCell,
+      blockers: gateBlockers,
+    };
+  }
+  const provider = loadedGate.private.provider;
+  const executed = await executeStage2SingleCell({
+    root, plan: suppliedPlan, cell: selectedCell, provider, outDir,
+  });
+  artifacts.push(writeArtifact(root, outDir, 'receipt.json', executed.receipt));
+  const completed = executed.receipt.status === 'completed';
+  const resultBlockers = completed
+    ? []
+    : ['cell ' + selectedCell.cellId + ' ended with status ' + executed.receipt.status
+      + (executed.receipt.reason === null ? '' : ': ' + executed.receipt.reason)];
+  return {
+    exitCode: completed ? EXIT.ok : EXIT.gate,
+    ready: true,
+    gates,
+    plan: suppliedPlan,
+    artifacts,
+    receipts: [executed.receipt],
+    cell: selectedCell,
+    receipt: executed.receipt,
+    error: executed.error ?? null,
+    blockers: resultBlockers,
+  };
+}
+
 const CLI_USAGE = 'usage: node benchmarks/analysis/stage2-run.mjs --manifest <d2-manifest.json> '
   + '--qualification <record.json> --budget-approval <approval.json> --provider-module <module.mjs> '
-  + '--out <dir> [--proposal <plan.json>] [--provider-freeze <provider.json>] [--dry-run]';
+  + '--out <dir> [--proposal <plan.json>] [--provider-freeze <provider.json>] [--dry-run]\n'
+  + '       node benchmarks/analysis/stage2-run.mjs execute --plan <plan.json> --cell <cellId> '
+  + '--manifest <d2-manifest.json> --qualification <record.json> --budget-approval <approval.json> '
+  + '--provider-freeze <provider.json> --provider-module <module.mjs> --out <dir> [--dry-run]';
 
 function parseCli(argv) {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv,
-      allowPositionals: false,
+      allowPositionals: true,
       strict: true,
       options: {
+        plan: { type: 'string' },
+        cell: { type: 'string' },
         manifest: { type: 'string' },
         proposal: { type: 'string' },
         qualification: { type: 'string' },
@@ -568,8 +1004,14 @@ function parseCli(argv) {
   } catch (error) {
     throw new Stage2RunError(error.message);
   }
+  let mode = 'plan';
+  if (parsed.positionals.length === 1 && parsed.positionals[0] === 'execute') {
+    mode = 'execute';
+  } else if (parsed.positionals.length > 0) {
+    throw new Stage2RunError('unknown command: ' + parsed.positionals.join(' '));
+  }
   if (parsed.values.out === undefined) throw new Stage2RunError('--out <dir> is required');
-  return parsed.values;
+  return { mode, values: parsed.values };
 }
 
 /** Render the outcome as operator-facing lines. Every refusal prints its reason and its reproduce command. */
@@ -590,6 +1032,12 @@ export function describeResult(result) {
     if (gate.hint !== null && gate.hint !== undefined) lines.push('  fix: ' + gate.hint);
     if (gate.reproduce !== null && gate.reproduce !== undefined) lines.push('  reproduce: ' + gate.reproduce);
   }
+  if (Array.isArray(result.blockers)) {
+    for (const blocker of result.blockers) {
+      if (result.gates.some((gate) => !gate.ok && blocker.startsWith(gate.gate + ': '))) continue;
+      lines.push('refused: ' + blocker);
+    }
+  }
   if (result.summary !== undefined && result.summary !== null) {
     lines.push('label: ' + result.summary.label + ' (' + result.summary.formalBlockers.join('; ') + ')');
   }
@@ -604,25 +1052,33 @@ export function describeResult(result) {
  * argument error, 3 a gate refusal. A refusal is never a model result.
  */
 export async function main(argv, { root = repo } = {}) {
-  let values;
+  let parsed;
   try {
-    values = parseCli(argv);
+    parsed = parseCli(argv);
   } catch (error) {
     return { exitCode: error.exitCode ?? EXIT.usage, lines: ['usage error: ' + error.message, CLI_USAGE] };
   }
+  const { mode, values } = parsed;
+  const common = {
+    root,
+    outDir: values.out,
+    proposalPath: values.proposal === undefined ? undefined : resolve(values.proposal),
+    manifestPath: values.manifest === undefined ? undefined : resolve(values.manifest),
+    qualificationPath: values.qualification === undefined ? undefined : resolve(values.qualification),
+    approvalPath: values['budget-approval'] === undefined ? undefined : resolve(values['budget-approval']),
+    providerModulePath: values['provider-module'] === undefined ? undefined : resolve(values['provider-module']),
+    providerFreezePath: values['provider-freeze'] === undefined ? undefined : resolve(values['provider-freeze']),
+    dryRun: values['dry-run'],
+  };
   let result;
   try {
-    result = await runStage2({
-      root,
-      outDir: values.out,
-      proposalPath: values.proposal === undefined ? undefined : resolve(values.proposal),
-      manifestPath: resolve(values.manifest),
-      qualificationPath: values.qualification === undefined ? undefined : resolve(values.qualification),
-      approvalPath: values['budget-approval'] === undefined ? undefined : resolve(values['budget-approval']),
-      providerModulePath: values['provider-module'] === undefined ? undefined : resolve(values['provider-module']),
-      providerFreezePath: values['provider-freeze'] === undefined ? undefined : resolve(values['provider-freeze']),
-      dryRun: values['dry-run'],
-    });
+    result = mode === 'execute'
+      ? await runStage2Execute({
+        ...common,
+        planPath: values.plan === undefined ? undefined : resolve(values.plan),
+        cellId: values.cell,
+      })
+      : await runStage2(common);
   } catch (error) {
     if (error instanceof Stage2RunError) return { exitCode: error.exitCode, lines: ['usage error: ' + error.message, CLI_USAGE] };
     return { exitCode: EXIT.gate, lines: ['stage2 run failed: ' + error.message] };
