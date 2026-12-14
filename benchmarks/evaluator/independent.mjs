@@ -555,7 +555,8 @@ export async function restoreLinkedModules({ unpackedRoot, records = [] }) {
 export function uncoveredFileDependencies(packageJson, { frontendDir, workspaceRoot, unpackedRoot, records = [] }) {
   return escapingFileDependencies(packageJson, { frontendDir, workspaceRoot })
     .filter((entry) => !records.some((record) => isInside(join(unpackedRoot, record.root), entry.target)))
-    .map((entry) => ({ ...entry, resolved: relative(unpackedRoot, entry.target) }));
+    // Evidence and manifests use POSIX separators on every platform.
+    .map((entry) => ({ ...entry, resolved: relative(unpackedRoot, entry.target).split(sep).join('/') }));
 }
 
 /**
