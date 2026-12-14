@@ -262,7 +262,7 @@ test('the context ablation is the frozen pilot convention, and it is enforced', 
   // The convention is not restated from memory: the disabled entry points are read out of the frozen
   // pilot prompt that defines the E-no-context condition.
   const source = readFileSync(join(repoRoot, 'scripts', 'pilot-runner.mjs'), 'utf8');
-  const instruction = source.split('\n').find((line) => line.includes("'E-no-context'"));
+  const instruction = source.split('\n').find((line) => line.includes("'E-no-context'") && line.includes('Do not invoke'));
   assert.ok(instruction, 'the frozen pilot must still define the E-no-context instruction');
   const mentioned = [...new Set([...instruction.matchAll(/ocf (context|inspect|graph|impact|mcp)/gu)]
     .map((match) => match[1]))];
