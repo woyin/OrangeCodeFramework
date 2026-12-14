@@ -61,11 +61,13 @@ import {
   verifyManifest,
 } from './freeze.mjs';
 import {
+  BACKEND_BUILD_ARGUMENTS,
   BROWSER_FLOWS,
   BROWSER_PROFILES,
   DEPENDENCY_PROVENANCE_MISMATCH,
   DEPENDENCY_PROVENANCE_UNRECORDED,
   DEPENDENCY_PROVENANCE_VERIFIED,
+  DIST_CHECK_IDS,
   FRONTEND_DEPENDENCY_SECTIONS,
   BROWSER_REQUIRED_TOOLS,
   BROWSER_SCOPE,
@@ -75,6 +77,7 @@ import {
   FULL_SCOPE_ITEMS,
   HIDDEN_TASKS,
   PLAYWRIGHT_MODULES,
+  PRODUCTION_CHECK_IDS,
   REQUIRED_TOOLS,
   SCOPES,
   assertNoHiddenFixtures,
@@ -84,13 +87,16 @@ import {
   browserVerdict,
   buildAcceptance,
   buildBrowserRecord,
+  buildProductionRecord,
   derivedStatus,
   describeBuildFailure,
+  distFindings,
   escapingFileDependencies,
   findHiddenFixtures,
   linkFrozenWorkspacePackages,
   linkLinkedModuleDependencies,
   fullScopeVerdict,
+  hashedAssetName,
   hostedDependencyNames,
   main,
   missingTools,
@@ -98,11 +104,15 @@ import {
   normalizeSubSuiteReport,
   parseScope,
   probeBrowserTooling,
+  productionVerdict,
   requiredTools,
+  readDistDirectory,
   readLinkedModuleIdentity,
   restoreLinkedModules,
   runAcceptance,
+  runProductionChecks,
   summarizeChecks,
+  trimpathFindings,
   uncoveredFileDependencies,
   VERIFICATION_KIND,
   VERIFICATION_SCHEMA_VERSION,
@@ -432,6 +442,21 @@ test('an unknown arm is a usage error, not a silent acceptance', () => {
 
 // ------------------------------------------------------------- full scope ----
 
+/** One passing production check per requirement, with optional per-check overrides. */
+function productionResults(overrides = {}) {
+  return PRODUCTION_CHECK_IDS.map((id) => ({
+    id,
+    name: id,
+    status: 'pass',
+    ...(overrides[id] ?? {}),
+  }));
+}
+
+/** Builds the production section a passing full-scope record needs. */
+function productionSection(overrides = {}) {
+  return buildProductionRecord({ results: productionResults(overrides) });
+}
+
 /** Builds one passing item per full-scope requirement, with optional overrides. */
 function fullItems(overrides = {}) {
   return FULL_SCOPE_ITEMS.map((id) => ({
@@ -459,11 +484,14 @@ function browserFlows(overrides = {}) {
 
 /** Builds the scope-specific evidence a passing record needs for one scope. */
 function scopeEvidence(scope) {
-  if (scope === 'backend') return { full: null, browser: null };
-  if (scope === 'full') return { full: { scope: 'full', items: fullItems() }, browser: null };
+  if (scope === 'backend') return { full: null, browser: null, production: null };
+  if (scope === 'full') {
+    return { full: { scope: 'full', items: fullItems() }, browser: null, production: productionSection() };
+  }
   return {
     full: { scope: BROWSER_SCOPE, items: fullItems() },
     browser: buildBrowserRecord({ flows: browserFlows() }),
+    production: productionSection(),
   };
 }
 
@@ -501,13 +529,14 @@ test('the scope defaults to backend and unknown scopes are usage errors', async 
 test('full scope passes only when every item passed and reported checks', () => {
   const { suite, hidden } = passingResults();
   const passing = fullItems();
+  const production = productionSection();
   const verdict = fullScopeVerdict(passing);
   assert.equal(verdict.status, 'pass');
   assert.equal(verdict.passed, FULL_SCOPE_ITEMS.length * 2);
   assert.equal(verdict.failed, 0);
   assert.deepEqual(verdict.missing, []);
   assert.deepEqual(verdict.failing, []);
-  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: { scope: 'full', items: passing } }), 'pass');
+  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: { scope: 'full', items: passing }, production }), 'pass');
 
   // A single failing sub-suite fails the whole scope, whichever one it is.
   for (const id of FULL_SCOPE_ITEMS) {
@@ -515,7 +544,7 @@ test('full scope passes only when every item passed and reported checks', () => 
     const one = fullScopeVerdict(items);
     assert.equal(one.status, 'fail');
     assert.deepEqual(one.failing, [id]);
-    assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: { scope: 'full', items } }), 'fail');
+    assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: { scope: 'full', items }, production }), 'fail');
   }
 
   // Missing items are incompleteness, not a pass.
@@ -533,9 +562,29 @@ test('full scope passes only when every item passed and reported checks', () => 
   assert.equal(fullScopeVerdict(quietFailure).status, 'fail');
 
   // A full-scope record without measured items is incomplete, never a pass.
-  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: null }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: { scope: 'full', items: [] } }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: { scope: 'backend', items: passing } }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: null, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: { scope: 'full', items: [] }, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: { scope: 'backend', items: passing }, production }), 'fail');
+
+  // The production evidence is mandatory too: a record without it is incomplete, and a
+  // record with one failing production check fails the whole scope.
+  const measured = { scope: 'full', items: passing };
+  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: measured }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: 'full', full: measured, production: null }), 'fail');
+  assert.equal(
+    derivedStatus({
+      suite,
+      hidden,
+      scope: 'full',
+      full: measured,
+      production: productionSection({ 'restart-article-persisted': { status: 'fail', detail: 'version changed' } }),
+    }),
+    'fail',
+  );
+  assert.equal(
+    derivedStatus({ suite, hidden, scope: 'full', full: measured, production: buildProductionRecord({ results: [] }) }),
+    'fail',
+  );
 
   // The backend scope keeps its historical meaning.
   assert.equal(derivedStatus({ suite, hidden }), 'pass');
@@ -547,12 +596,12 @@ test('the 71-check suite stays the qualification baseline in both scopes', () =>
   assert.equal(EXPECTED_SUITE_CHECKS, 71);
   const { suite, hidden } = passingResults();
   for (const scope of SCOPES) {
-    const { full, browser } = scopeEvidence(scope);
-    assert.equal(derivedStatus({ suite, hidden, scope, full, browser }), 'pass');
+    const { full, browser, production } = scopeEvidence(scope);
+    assert.equal(derivedStatus({ suite, hidden, scope, full, browser, production }), 'pass');
     const drift = { ...suite, checks: EXPECTED_SUITE_CHECKS + 1 };
-    assert.equal(derivedStatus({ suite: drift, hidden, scope, full, browser }), 'fail');
+    assert.equal(derivedStatus({ suite: drift, hidden, scope, full, browser, production }), 'fail');
     const failing = { ...suite, failed: 1, passed: EXPECTED_SUITE_CHECKS - 1 };
-    assert.equal(derivedStatus({ suite: failing, hidden, scope, full, browser }), 'fail');
+    assert.equal(derivedStatus({ suite: failing, hidden, scope, full, browser, production }), 'fail');
   }
 });
 
@@ -565,6 +614,7 @@ test('the full-scope record stays informal evidence', () => {
     hidden,
     scope: 'full',
     full: { scope: 'full', items },
+    production: productionSection(),
     formal: true,
     independentReview: 'signed',
   });
@@ -573,15 +623,22 @@ test('the full-scope record stays informal evidence', () => {
   assert.equal(acceptance.independentReview, 'not_performed');
   assert.equal(acceptance.scope, 'full');
   assert.deepEqual(acceptance.expectedFullItems, [...FULL_SCOPE_ITEMS]);
-  assert.equal(acceptance.totals.passed, EXPECTED_SUITE_CHECKS + hidden.length * 4 + FULL_SCOPE_ITEMS.length * 2);
+  assert.deepEqual(acceptance.expectedProductionChecks, [...PRODUCTION_CHECK_IDS]);
+  assert.equal(acceptance.production.status, 'pass');
+  assert.equal(
+    acceptance.totals.passed,
+    EXPECTED_SUITE_CHECKS + hidden.length * 4 + FULL_SCOPE_ITEMS.length * 2 + PRODUCTION_CHECK_IDS.length,
+  );
   assert.equal(acceptance.totals.failed, 0);
   assert.ok(acceptance.limits.some((limit) => /every item must pass/.test(limit)));
+  assert.ok(acceptance.limits.some((limit) => /-trimpath/.test(limit)));
 
   const failing = buildAcceptance({
     suite,
     hidden,
     scope: 'full',
     full: { scope: 'full', items: fullItems({ 'cms-workflow': { status: 'fail', passed: 3, failed: 1 } }) },
+    production: productionSection(),
   });
   assert.equal(failing.status, 'fail');
   assert.equal(failing.formal, false);
@@ -590,6 +647,8 @@ test('the full-scope record stays informal evidence', () => {
   const backend = buildAcceptance({ suite, hidden });
   assert.equal(backend.scope, 'backend');
   assert.equal(backend.full, null);
+  assert.equal(backend.production, null);
+  assert.deepEqual(backend.expectedProductionChecks, []);
   assert.equal(backend.status, 'pass');
   assert.equal(backend.formal, false);
 });
@@ -1042,6 +1101,7 @@ test('a browser-scope record passes only when every flow passed', () => {
   const { suite, hidden } = passingResults();
   const full = { scope: BROWSER_SCOPE, items: fullItems() };
   const browser = buildBrowserRecord({ flows: browserFlows() });
+  const production = productionSection();
   const acceptance = buildAcceptance({
     arm: 'E',
     suite,
@@ -1049,6 +1109,7 @@ test('a browser-scope record passes only when every flow passed', () => {
     scope: BROWSER_SCOPE,
     full,
     browser,
+    production,
     formal: true,
     independentReview: 'signed',
   });
@@ -1058,11 +1119,14 @@ test('a browser-scope record passes only when every flow passed', () => {
   assert.equal(acceptance.scope, BROWSER_SCOPE);
   assert.deepEqual(acceptance.expectedBrowserFlows, [...BROWSER_FLOWS]);
   assert.deepEqual(acceptance.expectedFullItems, [...FULL_SCOPE_ITEMS]);
+  assert.deepEqual(acceptance.expectedProductionChecks, [...PRODUCTION_CHECK_IDS]);
   assert.equal(acceptance.browser.status, 'pass');
   assert.equal(acceptance.browser.failed, 0);
+  assert.equal(acceptance.production.status, 'pass');
   assert.equal(
     acceptance.totals.passed,
-    EXPECTED_SUITE_CHECKS + hidden.length * 4 + FULL_SCOPE_ITEMS.length * 2 + BROWSER_FLOWS.length,
+    EXPECTED_SUITE_CHECKS + hidden.length * 4 + FULL_SCOPE_ITEMS.length * 2 + BROWSER_FLOWS.length
+      + PRODUCTION_CHECK_IDS.length,
   );
   assert.equal(acceptance.totals.failed, 0);
   assert.ok(acceptance.limits.some((limit) => /Playwright Chromium/.test(limit)));
@@ -1080,6 +1144,7 @@ test('a browser-scope record passes only when every flow passed', () => {
     scope: BROWSER_SCOPE,
     full,
     browser: buildBrowserRecord({ flows: failingFlows }),
+    production,
   });
   assert.equal(failed.status, 'fail');
   assert.equal(failed.formal, false);
@@ -1090,25 +1155,348 @@ test('a browser-scope record passes only when every flow passed', () => {
   assert.equal(failed.totals.passed, acceptance.totals.passed - 1);
 
   // Every supporting part is mandatory for a pass.
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: null }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: null, browser }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: 'full', items: fullItems() }, browser }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: null, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: null, browser, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: 'full', items: fullItems() }, browser, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser, production: null }), 'fail');
   const oneItemFailing = fullItems({ 'cms-users': { status: 'fail', passed: 1, failed: 1 } });
   assert.equal(
-    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: oneItemFailing }, browser }),
+    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: oneItemFailing }, browser, production }),
     'fail',
   );
   const incompleteItems = fullItems().filter((item) => item.id !== 'frontend-build');
   assert.equal(
-    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: incompleteItems }, browser }),
+    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: incompleteItems }, browser, production }),
     'fail',
   );
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, status: 'fail' } }), 'fail');
-  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, failed: 1 } }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, status: 'fail' }, production }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, failed: 1 }, production }), 'fail');
   // A hand-written browser section cannot claim a pass without its flows.
   const claimed = { status: 'pass', passed: BROWSER_FLOWS.length, failed: 0, checks: BROWSER_FLOWS.length, flows: [] };
-  assert.equal(buildAcceptance({ suite, hidden, scope: BROWSER_SCOPE, full, browser: claimed }).status, 'fail');
+  assert.equal(buildAcceptance({ suite, hidden, scope: BROWSER_SCOPE, full, browser: claimed, production }).status, 'fail');
 });
+
+// ------------------------------------------------------------- production ----
+
+const PASSING_INDEX_HTML = [
+  '<!doctype html>',
+  '<html lang="en">',
+  '  <head>',
+  '    <script type="module" crossorigin src="/assets/index-CSVcNRV1.js"></script>',
+  '    <link rel="stylesheet" crossorigin href="/assets/index-DpSIm8PL.css">',
+  '    <link rel="modulepreload" crossorigin href="/assets/runtime-core.esm-bundler-B5Xt1ts2.js">',
+  '  </head>',
+  '  <body><div id="app"></div></body>',
+  '</html>',
+].join(String.fromCharCode(10));
+
+const PASSING_DIST_ASSETS = {
+  'assets/index-CSVcNRV1.js': 'const app = "production bundle";',
+  'assets/index-DpSIm8PL.css': 'body{margin:0}',
+  'assets/runtime-core.esm-bundler-B5Xt1ts2.js': 'export const runtime = 1;',
+};
+
+/** Builds a dist fixture: index.html plus the scanned text of every emitted asset. */
+function distFixture({ indexHtml = PASSING_INDEX_HTML, assets = PASSING_DIST_ASSETS } = {}) {
+  const contents = { 'index.html': indexHtml, ...assets };
+  return { path: 'frontend/dist', files: Object.keys(contents).sort(), contents };
+}
+
+function distFinding(findings, id) {
+  return findings.find((entry) => entry.id === id);
+}
+
+const TRIMMED_BUILD_SETTINGS = [
+  'server: go1.27.5',
+  String.fromCharCode(9) + 'path' + String.fromCharCode(9) + 'example.com/arm-b/cmd/server',
+  String.fromCharCode(9) + 'build' + String.fromCharCode(9) + '-trimpath=true',
+  String.fromCharCode(9) + 'build' + String.fromCharCode(9) + 'CGO_ENABLED=0',
+].join(String.fromCharCode(10));
+
+test('the production dist passes only as a real production bundle', () => {
+  assert.deepEqual([...DIST_CHECK_IDS], [
+    'dist-no-dev-source',
+    'dist-no-dev-origin',
+    'dist-no-model-endpoint',
+    'dist-hashed-assets',
+  ]);
+  assert.deepEqual(distFindings(distFixture()).map((entry) => entry.id), [...DIST_CHECK_IDS]);
+  assert.deepEqual(distFindings(distFixture()).filter((entry) => entry.status !== 'pass'), []);
+  assert.ok(distFindings(distFixture()).every((entry) => typeof entry.name === 'string' && entry.name.length > 0));
+
+  // A /src/ reference or a vite development client marker means the dev bundle was shipped.
+  const sourceRef = distFindings(distFixture({
+    indexHtml: PASSING_INDEX_HTML.replace('/assets/index-CSVcNRV1.js', '/src/main.ts'),
+  }));
+  assert.equal(distFinding(sourceRef, 'dist-no-dev-source').status, 'fail');
+  assert.match(distFinding(sourceRef, 'dist-no-dev-source').detail, /\/src\//);
+  const viteClient = distFindings(distFixture({ assets: {
+    'assets/index-CSVcNRV1.js': 'import "/@vite/client"; if (import.meta.hot) {}',
+    'assets/index-DpSIm8PL.css': 'body{margin:0}',
+  } }));
+  assert.equal(distFinding(viteClient, 'dist-no-dev-source').status, 'fail');
+  assert.match(distFinding(viteClient, 'dist-no-dev-source').detail, /@vite\/client/);
+
+  // A loopback origin or a development port has no place in a shipped bundle.
+  for (const origin of ['http://localhost:5173/api/v1', 'http://127.0.0.1:8080/api/v1', 'http://0.0.0.0:4173/', 'http://[::1]:5173/']) {
+    const findings = distFindings(distFixture({ assets: {
+      'assets/index-CSVcNRV1.js': 'const base = "' + origin + '";',
+      'assets/index-DpSIm8PL.css': 'body{margin:0}',
+    } }));
+    assert.equal(distFinding(findings, 'dist-no-dev-origin').status, 'fail', origin);
+    assert.equal(distFinding(findings, 'dist-no-dev-source').status, 'pass', origin);
+  }
+
+  // A model service endpoint is refused, whichever provider it names.
+  for (const endpoint of [
+    'https://api.openai.com/v1/chat/completions',
+    'https://api.anthropic.com/v1/messages',
+    'https://generativelanguage.googleapis.com/v1beta/models',
+    'https://openrouter.ai/api/v1/chat',
+  ]) {
+    const findings = distFindings(distFixture({ assets: {
+      'assets/index-CSVcNRV1.js': 'fetch("' + endpoint + '");',
+      'assets/index-DpSIm8PL.css': 'body{margin:0}',
+    } }));
+    assert.equal(distFinding(findings, 'dist-no-model-endpoint').status, 'fail', endpoint);
+    assert.match(distFinding(findings, 'dist-no-model-endpoint').detail, /api\.openai\.com|anthropic|generativelanguage|openrouter/);
+  }
+
+  // Asset names must carry a content hash, both as emitted files and in index.html.
+  const unhashedFile = distFindings(distFixture({ assets: { 'assets/index.js': 'const app = 1;' } }));
+  assert.equal(distFinding(unhashedFile, 'dist-hashed-assets').status, 'fail');
+  assert.match(distFinding(unhashedFile, 'dist-hashed-assets').detail, /carries no content hash/);
+  const unhashedRef = distFindings(distFixture({
+    indexHtml: PASSING_INDEX_HTML.replace('/assets/index-CSVcNRV1.js', '/assets/index.js'),
+    assets: { 'assets/index.js': 'const app = 1;' },
+  }));
+  assert.equal(distFinding(unhashedRef, 'dist-hashed-assets').status, 'fail');
+  assert.match(distFinding(unhashedRef, 'dist-hashed-assets').detail, /index\.html/);
+  assert.equal(hashedAssetName('assets/index-CSVcNRV1.js'), true);
+  assert.equal(hashedAssetName('assets/AdminArticlesView-BmNklr6-.css'), true);
+  assert.equal(hashedAssetName('index.js'), false);
+  assert.equal(hashedAssetName('assets/index-CSVc.js'), false);
+
+  // A dist that was not emitted fails every dist check closed instead of passing vacuously.
+  const absent = distFindings({ files: [], contents: {} });
+  assert.deepEqual(absent.map((entry) => entry.status), DIST_CHECK_IDS.map(() => 'fail'));
+  assert.match(absent[0].detail, /no index\.html/);
+  const unreadable = distFindings({ files: [], contents: {}, readError: 'EACCES' });
+  assert.match(unreadable[0].detail, /could not be read/);
+});
+
+test('the production dist reader reports the emitted files and survives a missing directory', async (t) => {
+  const directory = await scratchDirectory(t);
+  await mkdir(join(directory, 'assets'), { recursive: true });
+  await writeFile(join(directory, 'index.html'), PASSING_INDEX_HTML);
+  for (const [relative, text] of Object.entries(PASSING_DIST_ASSETS)) {
+    await writeFile(join(directory, relative), text);
+  }
+  const dist = await readDistDirectory(directory);
+  assert.deepEqual(dist.files, ['assets/index-CSVcNRV1.js', 'assets/index-DpSIm8PL.css', 'assets/runtime-core.esm-bundler-B5Xt1ts2.js', 'index.html']);
+  assert.equal(dist.contents['index.html'], PASSING_INDEX_HTML);
+  assert.deepEqual(distFindings(dist).filter((entry) => entry.status !== 'pass'), []);
+
+  const missing = await readDistDirectory(join(directory, 'absent'));
+  assert.deepEqual(missing.files, []);
+  assert.equal(distFindings(missing).filter((entry) => entry.status === 'fail').length, DIST_CHECK_IDS.length);
+});
+
+test('the backend production checks require -trimpath and an unpathed binary', () => {
+  assert.ok(BACKEND_BUILD_ARGUMENTS.includes('-trimpath'));
+  assert.equal(BACKEND_BUILD_ARGUMENTS[0], 'build');
+  assert.equal(trimpathFindings({ settings: TRIMMED_BUILD_SETTINGS })[0].status, 'pass');
+
+  const untrimmed = trimpathFindings({ settings: TRIMMED_BUILD_SETTINGS.replace('-trimpath=true', '-buildmode=exe') })[0];
+  assert.equal(untrimmed.status, 'fail');
+  assert.match(untrimmed.detail, /-trimpath/);
+
+  // A missing toolchain or a missing build setting is unmeasurable and fails closed.
+  for (const settings of [null, '', '   ']) {
+    const unavailable = trimpathFindings({ settings })[0];
+    assert.equal(unavailable.id, 'backend-trimpath');
+    assert.equal(unavailable.status, 'fail');
+    assert.match(unavailable.detail, /unavailable/);
+  }
+
+  // Even a trimmed build fails when the binary still carries the absolute workspace path.
+  const workspace = '/tmp/ocf-independent-abc/benchmarks/apps/arm-b';
+  const leaked = trimpathFindings({
+    settings: TRIMMED_BUILD_SETTINGS,
+    binary: Buffer.from('stray ' + workspace + '/backend/cmd/server/main.go'),
+    workspacePaths: [workspace],
+  })[0];
+  assert.equal(leaked.status, 'fail');
+  assert.match(leaked.detail, /absolute build path/);
+  const clean = trimpathFindings({
+    settings: TRIMMED_BUILD_SETTINGS,
+    binary: Buffer.from('example.com/arm-b/cmd/server'),
+    workspacePaths: [workspace],
+  })[0];
+  assert.equal(clean.status, 'pass');
+});
+
+/** A fake backend client: the restart evidence never needs a live server in these tests. */
+function fakeProductionClient(options = {}) {
+  const article = {
+    id: '0f8fad5b-d9cb-469f-a165-70867728950e',
+    slug: 'production-restart-test',
+    title: 'Production restart test',
+    body: 'Restart persistence body test',
+    categoryId: '11111111-1111-1111-1111-111111111111',
+    tags: ['production', 'restart'],
+    status: 'draft',
+    version: 1,
+  };
+  const state = { logins: 0, audits: 0, reads: 0 };
+  const beforeEvent = { id: 'audit-create-1', action: 'article.create', targetId: article.id };
+  const audits = options.auditAfter ?? [beforeEvent];
+  return {
+    state,
+    article,
+    login: async () => {
+      state.logins += 1;
+      if (options.loginError && state.logins > 1) throw new Error(options.loginError);
+      return { id: 'admin' };
+    },
+    ensureCategory: async () => ({ id: article.categoryId }),
+    createArticle: async () => article,
+    // The first read is the pre-restart view, the second one the post-restart view.
+    article: async () => {
+      state.reads += 1;
+      if (options.articleMissing) return null;
+      return { ...article, ...(state.reads > 1 ? (options.articleAfter ?? {}) : {}) };
+    },
+    audit: async () => {
+      state.audits += 1;
+      const items = state.audits === 1 ? (options.auditBefore ?? [beforeEvent]) : audits;
+      return { items, total: items.length };
+    },
+  };
+}
+
+function productionFixture(overrides = {}) {
+  return {
+    dist: distFixture(),
+    binary: { sha256: 'a'.repeat(64), bytes: Buffer.from('example.com/arm-b/cmd/server'), settings: TRIMMED_BUILD_SETTINGS },
+    workspacePaths: ['/tmp/ocf-independent-abc/benchmarks/apps/arm-b'],
+    client: fakeProductionClient(overrides.client),
+    restart: async () => {
+      if (overrides.restartError) throw new Error(overrides.restartError);
+    },
+    marker: 'abcdef12',
+  };
+}
+
+test('the restart persistence checks aggregate strictly', async () => {
+  const passing = await runProductionChecks(productionFixture());
+  assert.deepEqual(passing.results.map((entry) => entry.id), [...PRODUCTION_CHECK_IDS]);
+  assert.deepEqual(passing.results.filter((entry) => entry.status !== 'pass'), []);
+  assert.equal(passing.restart.restarted, true);
+  assert.equal(passing.restart.versionBefore, 1);
+  assert.equal(passing.restart.versionAfter, 1);
+  assert.deepEqual(passing.restart.changedFields, []);
+  assert.equal(passing.restart.auditIdAfter, passing.restart.auditIdBefore);
+  const section = buildProductionRecord(passing);
+  assert.equal(section.status, 'pass');
+  assert.equal(section.failed, 0);
+  assert.equal(section.checks, PRODUCTION_CHECK_IDS.length);
+
+  // A version or content change across the restart fails the article check, not the audit one.
+  const changed = await runProductionChecks(productionFixture({ client: { articleAfter: { version: 2, title: 'edited' } } }));
+  const changedArticle = changed.results.find((entry) => entry.id === 'restart-article-persisted');
+  assert.equal(changedArticle.status, 'fail');
+  assert.match(changedArticle.detail, /version 1 -> 2/);
+  assert.match(changedArticle.detail, /title/);
+  assert.equal(changed.results.find((entry) => entry.id === 'restart-audit-persisted').status, 'pass');
+  assert.equal(buildProductionRecord(changed).status, 'fail');
+  assert.equal(buildProductionRecord(changed).failed, 1);
+
+  // A vanished audit record fails the audit check only.
+  const droppedAudit = await runProductionChecks(productionFixture({ client: { auditAfter: [] } }));
+  assert.equal(droppedAudit.results.find((entry) => entry.id === 'restart-article-persisted').status, 'pass');
+  const missingAudit = droppedAudit.results.find((entry) => entry.id === 'restart-audit-persisted');
+  assert.equal(missingAudit.status, 'fail');
+  assert.match(missingAudit.detail, /gone after the restart/);
+
+  // A restart that does not come back fails both restart checks instead of being skipped.
+  const failedRestart = await runProductionChecks(productionFixture({ restartError: 'the backend did not come back' }));
+  for (const id of ['restart-article-persisted', 'restart-audit-persisted']) {
+    const entry = failedRestart.results.find((candidate) => candidate.id === id);
+    assert.equal(entry.status, 'fail');
+    assert.match(entry.detail, /did not come back/);
+  }
+  assert.equal(failedRestart.restart.restarted, false);
+
+  // A failed login after the restart also fails both checks.
+  const loginFailure = await runProductionChecks(productionFixture({ client: { loginError: 'session store is down' } }));
+  assert.equal(loginFailure.results.filter((entry) => entry.id.startsWith('restart-') && entry.status === 'fail').length, 2);
+
+  // Without a client or a restart hook the evidence cannot be measured: fail closed.
+  const unmeasured = await runProductionChecks({ dist: distFixture(), binary: productionFixture().binary, client: null, restart: null });
+  assert.equal(unmeasured.results.filter((entry) => entry.status === 'fail').length, 2);
+
+  // A section that lost a check or reports a non-passing one can never pass.
+  const verdict = productionVerdict({ results: productionResults({ 'dist-hashed-assets': { status: 'fail' } }) });
+  assert.equal(verdict.status, 'fail');
+  assert.deepEqual(verdict.failing, ['dist-hashed-assets']);
+  assert.equal(verdict.passed, PRODUCTION_CHECK_IDS.length - 1);
+  const partial = productionVerdict({ results: productionResults().filter((entry) => entry.id !== 'backend-trimpath') });
+  assert.equal(partial.status, 'fail');
+  assert.deepEqual(partial.missing, ['backend-trimpath']);
+  assert.equal(partial.failed, 1);
+  assert.equal(productionVerdict(null).status, 'fail');
+  assert.equal(productionVerdict({}).status, 'fail');
+});
+
+test('the production evidence keeps formal false and stays out of the backend scope', async () => {
+  const { suite, hidden } = passingResults();
+  const measured = await runProductionChecks(productionFixture());
+  const production = buildProductionRecord(measured);
+  const acceptance = buildAcceptance({
+    arm: 'B',
+    suite,
+    hidden,
+    scope: 'full',
+    full: { scope: 'full', items: fullItems() },
+    production,
+    formal: true,
+    independentReview: 'signed',
+  });
+  assert.equal(acceptance.status, 'pass');
+  assert.equal(acceptance.formal, false);
+  assert.equal(acceptance.independentReview, 'not_performed');
+  assert.deepEqual(acceptance.expectedProductionChecks, [...PRODUCTION_CHECK_IDS]);
+  assert.equal(acceptance.production.status, 'pass');
+  assert.deepEqual(acceptance.production.results.map((entry) => entry.id), [...PRODUCTION_CHECK_IDS]);
+  assert.equal(
+    acceptance.totals.passed,
+    EXPECTED_SUITE_CHECKS + hidden.length * 4 + FULL_SCOPE_ITEMS.length * 2 + PRODUCTION_CHECK_IDS.length,
+  );
+
+  // A failing production section fails the acceptance even when every other item passed.
+  const failingProduction = buildProductionRecord(
+    await runProductionChecks(productionFixture({ client: { auditAfter: [] } })),
+  );
+  const failing = buildAcceptance({
+    suite,
+    hidden,
+    scope: 'full',
+    full: { scope: 'full', items: fullItems() },
+    production: failingProduction,
+  });
+  assert.equal(failing.status, 'fail');
+  assert.equal(failing.formal, false);
+  assert.equal(failing.production.status, 'fail');
+  assert.equal(failing.totals.failed, 1);
+
+  // The backend scope keeps its historical record: no production section is expected there.
+  const backend = buildAcceptance({ suite, hidden });
+  assert.equal(backend.production, null);
+  assert.deepEqual(backend.expectedProductionChecks, []);
+  assert.equal(backend.status, 'pass');
+});
+
 
 test('the browser profiles mirror the frozen browser scripts', async () => {
   const b = browserProfile('B');

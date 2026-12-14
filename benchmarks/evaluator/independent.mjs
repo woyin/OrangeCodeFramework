@@ -17,6 +17,13 @@
 // must pass, a missing docker/go/node toolchain is refused, and an item is never skipped:
 // the frozen snapshot stays the only source that is built.
 //
+// The full scope also records a production section: the emitted dist must keep no /src/ or
+// vite development marker, no localhost or 127.0.0.1 development origin, no model service
+// endpoint and no unhashed script or stylesheet name; the backend binary must be built with
+// -trimpath and embed no workspace path; and an article created through the API must keep its
+// content and version, with its article.create audit record, after the backend process is
+// restarted. Every production check must pass, and an unmeasurable check fails closed.
+//
 // With --scope browser the runner executes every full-scope item and then drives the built
 // arm frontend through Playwright Chromium: the preview server proxies /api to the same
 // isolated backend on an ephemeral port, so no repository CMS and no shared database is
@@ -149,6 +156,25 @@ export const FULL_SCOPE_SUITES = Object.freeze([
 
 export const FULL_SCOPE_EVALUATOR_FILES = Object.freeze(FULL_SCOPE_SUITES.map((suite) => suite.script));
 
+/**
+ * The production checks a full-scope run executes next to the frozen suites. They cover the
+ * evidence a deployment needs and no HTTP suite can produce: the emitted bundle is a real
+ * production build, the backend binary carries no host path, and an article plus its audit
+ * record survive a restart of the backend process.
+ */
+export const PRODUCTION_CHECK_IDS = Object.freeze([
+  'backend-trimpath',
+  'dist-no-dev-source',
+  'dist-no-dev-origin',
+  'dist-no-model-endpoint',
+  'dist-hashed-assets',
+  'restart-article-persisted',
+  'restart-audit-persisted',
+]);
+
+/** go build flags of the frozen backend: -trimpath keeps host paths out of the binary. */
+export const BACKEND_BUILD_ARGUMENTS = Object.freeze(['build', '-trimpath', '-mod=readonly']);
+
 /** Tools that must exist before anything is measured; a missing one fails the run closed. */
 export const REQUIRED_TOOLS = Object.freeze(['docker', 'go', 'node']);
 
@@ -209,8 +235,10 @@ export const USAGE = [
   'Scopes',
   '  backend  the 71-check CMS suite (plus --task pilot checks when requested)',
   '  full     backend plus cms-workflow, cms-categories, cms-users, cms-audit-db',
-  '           (read-only psql via docker exec) and the frontend vite build;',
-  '           every item must pass and a missing docker/go/node is refused',
+  '           (read-only psql via docker exec), the frontend vite build and the',
+  '           production checks (dist, -trimpath binary, article and audit row',
+  '           after a backend restart); every item must pass and a missing',
+  '           docker/go/node is refused',
   '  browser  every full-scope item plus Playwright Chromium flows against the built',
   '           frontend served on an ephemeral 127.0.0.1 port with /api proxied to the',
   '           isolated backend; every flow must pass and a missing playwright/chromium',
@@ -222,8 +250,10 @@ export const USAGE = [
   '  --out <dir>                evidence directory for acceptance.json (required)',
   '  --scope <backend|full|browser>',
   '                             acceptance scope (default backend); full also runs the',
-  '                             workflow, categories, users and audit-db suites and the',
-  '                             frontend vite production build inside the unpacked copy;',
+  '                             workflow, categories, users and audit-db suites, the',
+  '                             frontend vite production build inside the unpacked copy',
+  '                             and the production section (dist, -trimpath binary, an',
+  '                             article and its audit row surviving a backend restart);',
   '                             browser adds the Playwright flows on top of every full item',
   '  --docker-image <image>     PostgreSQL image tag (default ' + DEFAULT_DOCKER_IMAGE + ')',
   '  --timeout-ms <ms>          per-evaluator timeout (default ' + DEFAULT_TIMEOUT_MS + ')',
@@ -321,10 +351,32 @@ export function fullScopeVerdict(items) {
 }
 
 /**
+ * Aggregates the production checks. Every required check must be present and passing: a
+ * missing check means the evidence was not measured, so the whole section fails closed.
+ */
+export function productionVerdict(production) {
+  const results = Array.isArray(production?.results) ? production.results : [];
+  const ids = results.map((entry) => (typeof entry?.id === 'string' ? entry.id : 'unknown'));
+  const missing = PRODUCTION_CHECK_IDS.filter((id) => !ids.includes(id));
+  const failing = results
+    .filter((entry) => !PRODUCTION_CHECK_IDS.includes(entry?.id) || entry?.status !== 'pass')
+    .map((entry) => (typeof entry?.id === 'string' ? entry.id : 'unknown'));
+  const passed = results.filter((entry) => entry?.status === 'pass').length;
+  const failed = results.length - passed + missing.length;
+  return {
+    status: missing.length === 0 && failing.length === 0 && failed === 0 ? 'pass' : 'fail',
+    passed,
+    failed,
+    missing,
+    failing,
+  };
+}
+
+/**
  * Derives the acceptance verdict from measured results. A drift in the number of suite
  * checks counts as a failure, never as a pass.
  */
-export function derivedStatus({ suite, hidden, scope = DEFAULT_SCOPE, full = null, browser = null }) {
+export function derivedStatus({ suite, hidden, scope = DEFAULT_SCOPE, full = null, browser = null, production = null }) {
   if (!SCOPES.includes(scope)) return 'fail';
   if (!suite || suite.status !== 'pass') return 'fail';
   if (suite.checks !== EXPECTED_SUITE_CHECKS) return 'fail';
@@ -340,6 +392,13 @@ export function derivedStatus({ suite, hidden, scope = DEFAULT_SCOPE, full = nul
   if (scope === 'full') {
     if (!full || full.scope !== 'full' || !Array.isArray(full.items)) return 'fail';
     if (fullScopeVerdict(full.items).status !== 'pass') return 'fail';
+  }
+  // A full or browser record without its production evidence is an incomplete run, never a pass.
+  if (scope === 'full' || scope === BROWSER_SCOPE) {
+    if (!production || typeof production !== 'object' || Array.isArray(production)) return 'fail';
+    if (production.status !== 'pass') return 'fail';
+    if ((production.failed ?? 1) !== 0) return 'fail';
+    if (productionVerdict(production).status !== 'pass') return 'fail';
   }
   // The browser scope must have run every full-scope item and every browser flow.
   if (scope === BROWSER_SCOPE) {
@@ -374,6 +433,7 @@ export function buildAcceptance({
   scope = DEFAULT_SCOPE,
   full = null,
   browser = null,
+  production = null,
   refusal = null,
   failure = null,
 } = {}) {
@@ -399,7 +459,13 @@ export function buildAcceptance({
   }
   totals.passed += browser?.passed ?? 0;
   totals.failed += browser?.failed ?? 0;
-  const status = refusal ? 'refused' : failure ? 'fail' : derivedStatus({ suite, hidden, scope, full, browser });
+  totals.passed += production?.passed ?? 0;
+  totals.failed += production?.failed ?? 0;
+  const status = refusal
+    ? 'refused'
+    : failure
+      ? 'fail'
+      : derivedStatus({ suite, hidden, scope, full, browser, production });
   return {
     schemaVersion: ACCEPTANCE_SCHEMA_VERSION,
     kind: ACCEPTANCE_KIND,
@@ -409,6 +475,7 @@ export function buildAcceptance({
     scope,
     expectedFullItems: [...FULL_SCOPE_ITEMS],
     expectedBrowserFlows: scope === BROWSER_SCOPE ? [...BROWSER_FLOWS] : [],
+    expectedProductionChecks: scope === 'full' || scope === BROWSER_SCOPE ? [...PRODUCTION_CHECK_IDS] : [],
     arm,
     sourceCommit,
     manifest,
@@ -421,6 +488,7 @@ export function buildAcceptance({
     hidden,
     full,
     browser,
+    production,
     totals,
     refusal: refusal ? { message: refusal.message, details: refusal.details ?? {} } : null,
     failure: failure ? { message: failure.message, details: failure.details ?? {} } : null,
@@ -436,6 +504,7 @@ export function buildAcceptance({
         ? [
           'The full scope adds cms-workflow, cms-categories, cms-users, cms-audit-db and the frontend build; every item must pass.',
           'The frontend build runs inside the unpacked copy with the host-installed node_modules for the frozen lockfile.',
+          'The production section inspects the emitted frontend/dist, verifies the backend binary is built with -trimpath and restarts the backend once: the created article must keep its content, version and its article.create audit record.',
           'Workspace packages that the frozen snapshot does not contain cannot be rebuilt; each item reports them explicitly.',
         ]
         : []),
@@ -2236,6 +2305,511 @@ async function startDatabase({ image, readyTimeoutMs }) {
   };
 }
 
+// -------------------------------------------------------------- production ----
+
+/**
+ * Markers a vite production bundle never contains but a development bundle always does.
+ * Each list backs its own recorded check so a failure names the reason.
+ */
+export const DIST_DEV_SOURCE_MARKERS = Object.freeze([
+  '/src/',
+  '@vite/client',
+  'vite/client',
+  'import.meta.hot',
+  'data-vite-dev-id',
+  '@react-refresh',
+  'react-refresh',
+]);
+
+/** Loopback origins and development ports a shipped bundle must never address. */
+export const DIST_DEV_ORIGIN_PATTERNS = Object.freeze([
+  /\/\/localhost\b/,
+  /\blocalhost:\d+/,
+  /\/\/127\.0\.0\.1\b/,
+  /\b127\.0\.0\.1:\d+/,
+  /\/\/0\.0\.0\.0\b/,
+  /\/\/\[::1\]/,
+  /:5173\b/,
+  /:4173\b/,
+]);
+
+/** Model service endpoints a CMS must never call from a shipped frontend. */
+export const DIST_MODEL_ENDPOINT_MARKERS = Object.freeze([
+  'api.openai.com',
+  'openai.azure.com',
+  'api.anthropic.com',
+  'anthropic.com',
+  'generativelanguage.googleapis.com',
+  'generativelanguage',
+  'openrouter.ai',
+  'api.cohere.ai',
+  'api.mistral.ai',
+  'api.together.xyz',
+  'api.groq.com',
+  'api.deepseek.com',
+  'api.x.ai',
+  'huggingface.co',
+  'bedrock-runtime.',
+]);
+
+/** Checks the dist scan always reports, in a stable order. */
+export const DIST_CHECK_IDS = Object.freeze([
+  'dist-no-dev-source',
+  'dist-no-dev-origin',
+  'dist-no-model-endpoint',
+  'dist-hashed-assets',
+]);
+
+const PRODUCTION_CHECK_NAMES = Object.freeze({
+  'backend-trimpath': 'the backend binary is built with -trimpath and embeds no workspace path',
+  'dist-no-dev-source': 'frontend/dist keeps no /src/ reference and no vite development marker',
+  'dist-no-dev-origin': 'frontend/dist addresses no localhost, 127.0.0.1 or development port',
+  'dist-no-model-endpoint': 'frontend/dist calls no external model service endpoint',
+  'dist-hashed-assets': 'every emitted script and stylesheet name carries a content hash',
+  'restart-article-persisted': 'an article keeps its content and version across a backend restart',
+  'restart-audit-persisted': 'the article.create audit record is still listed after the restart',
+});
+
+/** Fields that must survive the restart unchanged; version is the persisted concurrency key. */
+const RESTART_ARTICLE_FIELDS = Object.freeze(['id', 'slug', 'title', 'body', 'categoryId', 'tags', 'status', 'version']);
+
+function productionResult(id, status, detail = null) {
+  const trimmed = detail === null || detail === undefined ? null : String(detail).slice(0, 500);
+  return {
+    id,
+    name: PRODUCTION_CHECK_NAMES[id] ?? id,
+    status,
+    ...(trimmed === null ? {} : { detail: trimmed }),
+  };
+}
+
+function hitDetail(hits) {
+  return hits.slice(0, 3).join('; ');
+}
+
+/**
+ * A content hashed asset name carries a hash segment of at least six characters before the
+ * extension. vite emits "index-CSVcNRV1.js"; a development build emits "index.js".
+ */
+export function hashedAssetName(name) {
+  const base = String(name ?? '').split('/').pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return false;
+  const stem = base.slice(0, dot);
+  for (let index = stem.length - 1; index >= 0; index -= 1) {
+    if (stem[index] !== '-') continue;
+    const hash = stem.slice(index + 1);
+    if (hash.length >= 6 && /^[A-Za-z0-9_-]+$/.test(hash)) return true;
+  }
+  return false;
+}
+
+function stringMarkerHits(entries, markers) {
+  const hits = [];
+  for (const [path, text] of entries) {
+    const marker = markers.find((candidate) => text.includes(candidate));
+    if (marker !== undefined) hits.push(path + ': ' + marker);
+  }
+  return hits;
+}
+
+function patternMarkerHits(entries, patterns) {
+  const hits = [];
+  for (const [path, text] of entries) {
+    const pattern = patterns.find((candidate) => candidate.test(text));
+    if (pattern !== undefined) hits.push(path + ': ' + String(pattern));
+  }
+  return hits;
+}
+
+/** Local script and stylesheet references in index.html that carry no content hash. */
+function unhashedAssetReferences(indexHtml) {
+  const hits = [];
+  for (const match of String(indexHtml ?? '').matchAll(/(?:src|href)\s*=\s*"([^"]+)"/g)) {
+    const raw = match[1].trim();
+    if (!raw.startsWith('/') && !raw.startsWith('./') && !raw.startsWith('../')) continue;
+    const target = raw.split(/[?#]/)[0];
+    if (!/\.(?:js|css)$/i.test(target)) continue;
+    if (hashedAssetName(target)) continue;
+    hits.push('index.html -> ' + raw);
+  }
+  return hits;
+}
+
+/**
+ * Inspects the emitted bundle. dist carries the file list and the text of every file small
+ * enough to scan; a missing index.html fails every dist check closed instead of passing
+ * vacuously.
+ */
+export function distFindings(dist = {}) {
+  const files = Array.isArray(dist?.files) ? dist.files.filter((path) => typeof path === 'string') : [];
+  const contents = dist?.contents && typeof dist.contents === 'object' ? dist.contents : {};
+  const indexHtml = typeof contents['index.html'] === 'string' ? contents['index.html'] : null;
+  if (indexHtml === null || files.length === 0) {
+    const detail = typeof dist?.readError === 'string'
+      ? 'frontend/dist could not be read: ' + dist.readError
+      : 'frontend/dist has no index.html to inspect';
+    return DIST_CHECK_IDS.map((id) => productionResult(id, 'fail', detail));
+  }
+  const entries = Object.entries(contents).filter(([, text]) => typeof text === 'string');
+  const devSource = stringMarkerHits(entries, DIST_DEV_SOURCE_MARKERS);
+  const devOrigin = patternMarkerHits(entries, DIST_DEV_ORIGIN_PATTERNS);
+  const modelEndpoint = stringMarkerHits(entries, DIST_MODEL_ENDPOINT_MARKERS);
+  const unhashed = [
+    ...files.filter((path) => /\.(?:js|css)$/i.test(path) && !hashedAssetName(path)).map((path) => path + ' carries no content hash'),
+    ...unhashedAssetReferences(indexHtml),
+  ];
+  return [
+    productionResult('dist-no-dev-source', devSource.length === 0 ? 'pass' : 'fail', devSource.length === 0 ? null : hitDetail(devSource)),
+    productionResult('dist-no-dev-origin', devOrigin.length === 0 ? 'pass' : 'fail', devOrigin.length === 0 ? null : hitDetail(devOrigin)),
+    productionResult('dist-no-model-endpoint', modelEndpoint.length === 0 ? 'pass' : 'fail', modelEndpoint.length === 0 ? null : hitDetail(modelEndpoint)),
+    productionResult('dist-hashed-assets', unhashed.length === 0 ? 'pass' : 'fail', unhashed.length === 0 ? null : hitDetail(unhashed)),
+  ];
+}
+
+/**
+ * Verifies the binary was built with -trimpath and still embeds no absolute build path. The
+ * go build settings recorded in the binary are the authority; a missing toolchain or a
+ * missing setting fails the check closed.
+ */
+export function trimpathFindings({ settings = null, binary = null, workspacePaths = [] } = {}) {
+  const id = 'backend-trimpath';
+  if (typeof settings !== 'string' || settings.trim() === '') {
+    return [productionResult(id, 'fail', 'the go build settings of the backend binary are unavailable, so -trimpath cannot be verified')];
+  }
+  if (!/build[ \t]+-trimpath=true/.test(settings)) {
+    const line = settings.split(String.fromCharCode(10)).find((entry) => entry.includes('build')) ?? '';
+    return [productionResult(id, 'fail', 'the build settings record no -trimpath flag: ' + line.trim().slice(0, 200))];
+  }
+  if (Buffer.isBuffer(binary)) {
+    const leaked = workspacePaths.filter((path) => typeof path === 'string' && path !== '' && binary.includes(Buffer.from(path)));
+    if (leaked.length > 0) {
+      return [productionResult(id, 'fail', 'the binary still embeds the absolute build path ' + leaked[0])];
+    }
+  }
+  return [productionResult(id, 'pass')];
+}
+
+function sameField(left, right) {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+}
+
+/**
+ * Creates an article through the public API, restarts the backend and reads the same article
+ * and its audit record again. The restart hook owns stopping and starting the process; a
+ * failing restart fails both checks instead of being skipped.
+ */
+async function restartFindings({ client = null, restart = null, marker }) {
+  const articleCheck = productionResult('restart-article-persisted', 'fail', 'the restart was not verified');
+  const auditCheck = productionResult('restart-audit-persisted', 'fail', 'the restart was not verified');
+  const evidence = {
+    articleId: null,
+    slug: null,
+    versionBefore: null,
+    versionAfter: null,
+    changedFields: [],
+    auditIdBefore: null,
+    auditIdAfter: null,
+    auditTotalBefore: null,
+    auditTotalAfter: null,
+    restarted: false,
+  };
+  const failBoth = (detail) => {
+    articleCheck.status = 'fail';
+    articleCheck.detail = detail;
+    auditCheck.status = 'fail';
+    auditCheck.detail = detail;
+    return { results: [articleCheck, auditCheck], evidence };
+  };
+  if (!client || typeof client.createArticle !== 'function' || typeof restart !== 'function') {
+    return failBoth('the production run has no backend client or no restart hook');
+  }
+
+  let created = null;
+  let before = null;
+  try {
+    await client.login();
+    const category = await client.ensureCategory({ marker });
+    created = await client.createArticle({
+      title: 'Production restart ' + marker,
+      slug: 'production-restart-' + marker,
+      body: 'Restart persistence body ' + marker,
+      categoryId: category?.id ?? null,
+      tags: ['production', 'restart'],
+    });
+    if (!created || typeof created.id !== 'string') throw new Error('article creation returned no id');
+    before = await client.article(created.id);
+  } catch (error) {
+    return failBoth('creating the restart article failed: ' + describeError(error));
+  }
+  evidence.articleId = created.id;
+  evidence.slug = created.slug ?? null;
+  evidence.versionBefore = before?.version ?? created.version ?? null;
+
+  let createEvent = null;
+  try {
+    const page = await client.audit({ pageSize: 100 });
+    evidence.auditTotalBefore = page?.total ?? null;
+    createEvent = (Array.isArray(page?.items) ? page.items : [])
+      .find((event) => event?.action === 'article.create' && event?.targetId === created.id) ?? null;
+    evidence.auditIdBefore = createEvent?.id ?? null;
+  } catch (error) {
+    evidence.auditErrorBefore = describeError(error);
+  }
+
+  try {
+    await restart();
+    evidence.restarted = true;
+  } catch (error) {
+    return failBoth('restarting the backend failed: ' + describeError(error));
+  }
+
+  let after = null;
+  try {
+    await client.login();
+    after = await client.article(created.id);
+  } catch (error) {
+    return failBoth('reading the article after the restart failed: ' + describeError(error));
+  }
+  evidence.versionAfter = after?.version ?? null;
+  evidence.changedFields = RESTART_ARTICLE_FIELDS.filter((field) => !sameField(before?.[field], after?.[field]));
+  if (!after || typeof after.id !== 'string') {
+    articleCheck.detail = 'the article is not readable after the restart';
+  } else if (evidence.changedFields.length > 0) {
+    articleCheck.detail = 'fields changed across the restart: ' + evidence.changedFields.join(', ')
+      + ' (version ' + evidence.versionBefore + ' -> ' + evidence.versionAfter + ')';
+  } else {
+    articleCheck.status = 'pass';
+    articleCheck.detail = 'article ' + created.id + ' kept version ' + evidence.versionAfter + ' after the restart';
+  }
+
+  try {
+    const page = await client.audit({ pageSize: 100 });
+    evidence.auditTotalAfter = page?.total ?? null;
+    const afterEvent = (Array.isArray(page?.items) ? page.items : [])
+      .find((event) => event?.action === 'article.create' && event?.targetId === created.id) ?? null;
+    evidence.auditIdAfter = afterEvent?.id ?? null;
+    if (createEvent === null) {
+      auditCheck.detail = evidence.auditErrorBefore
+        ? 'the audit trail could not be read before the restart: ' + evidence.auditErrorBefore
+        : 'no article.create audit record existed before the restart';
+    } else if (afterEvent !== null && afterEvent.id === createEvent.id) {
+      auditCheck.status = 'pass';
+      auditCheck.detail = 'audit record ' + createEvent.id + ' is still listed for article ' + created.id;
+    } else {
+      auditCheck.detail = 'the article.create audit record ' + createEvent.id + ' is gone after the restart';
+    }
+  } catch (error) {
+    auditCheck.detail = 'reading the audit trail after the restart failed: ' + describeError(error);
+  }
+  return { results: [articleCheck, auditCheck], evidence };
+}
+
+/**
+ * Runs every production check. The caller supplies the already read dist, the binary
+ * evidence, the API client and the restart hook, so the function itself is free of docker,
+ * go and filesystem access and stays testable without a database.
+ */
+export async function runProductionChecks({
+  dist = null,
+  binary = null,
+  workspacePaths = [],
+  client = null,
+  restart = null,
+  marker = randomUUID().slice(0, 8),
+} = {}) {
+  const results = [
+    ...trimpathFindings({ settings: binary?.settings ?? null, binary: binary?.bytes ?? null, workspacePaths }),
+    ...distFindings(dist),
+  ];
+  let restartReport;
+  try {
+    restartReport = await restartFindings({ client, restart, marker });
+  } catch (error) {
+    const detail = 'the restart check failed: ' + describeError(error);
+    restartReport = {
+      results: [
+        productionResult('restart-article-persisted', 'fail', detail),
+        productionResult('restart-audit-persisted', 'fail', detail),
+      ],
+      evidence: {},
+    };
+  }
+  results.push(...restartReport.results);
+  return {
+    results,
+    dist: { path: 'frontend/dist', files: Array.isArray(dist?.files) ? dist.files.length : 0 },
+    binary: { path: 'server', sha256: binary?.sha256 ?? null, settingsRecorded: typeof binary?.settings === 'string' },
+    restart: restartReport.evidence,
+  };
+}
+
+/** Builds the production section of the acceptance record; a reason forces status fail. */
+export function buildProductionRecord({ results = [], dist = null, binary = null, restart = null, reason = null } = {}) {
+  const list = Array.isArray(results) ? results : [];
+  const verdict = productionVerdict({ results: list });
+  return {
+    status: reason === null ? verdict.status : 'fail',
+    passed: verdict.passed,
+    failed: reason === null ? verdict.failed : Math.max(verdict.failed, 1),
+    checks: list.length,
+    expected: [...PRODUCTION_CHECK_IDS],
+    results: list,
+    evidence: 'production.json',
+    dist,
+    binary,
+    restart,
+    reason,
+  };
+}
+
+/** Reads the dist file list and the scanned text of every file that fits the size cap. */
+export async function readDistDirectory(distDir, { maxBytes = 4 * 1024 * 1024 } = {}) {
+  const files = await listFiles(distDir).catch(() => []);
+  const contents = {};
+  for (const path of files) {
+    const info = await stat(join(distDir, path)).catch(() => null);
+    if (!info || info.size > maxBytes) continue;
+    const buffer = await readFile(join(distDir, path)).catch(() => null);
+    if (buffer === null) continue;
+    contents[path] = buffer.toString('utf8');
+  }
+  return { path: 'frontend/dist', files, contents };
+}
+
+/**
+ * Minimal API client for the restart evidence: one disposable admin session, the session
+ * cookie and the CSRF token the backend hands out on login.
+ */
+export function createProductionClient({ origin, timeoutMs = 60000, credentials = null } = {}) {
+  const base = String(origin ?? '').replace(/\/+$/, '') + '/api/v1';
+  let cookieHeader = '';
+  let csrfToken = null;
+  const absorb = (setCookies) => {
+    for (const raw of setCookies ?? []) {
+      const pair = String(raw).split(';')[0];
+      const separator = pair.indexOf('=');
+      if (separator <= 0) continue;
+      const name = pair.slice(0, separator).trim();
+      const value = pair.slice(separator + 1);
+      const others = cookieHeader.split('; ').filter((entry) => entry !== '' && !entry.startsWith(name + '='));
+      cookieHeader = [...others, name + '=' + value].join('; ');
+    }
+  };
+  const call = async (method, path, { body } = {}) => {
+    const headers = { accept: 'application/json, application/problem+json' };
+    if (cookieHeader !== '') headers.cookie = cookieHeader;
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (method !== 'GET' && method !== 'HEAD' && typeof csrfToken === 'string') headers['x-csrf-token'] = csrfToken;
+    const response = await fetch(base + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await response.text();
+    const setCookies = typeof response.headers.getSetCookie === 'function'
+      ? response.headers.getSetCookie()
+      : (response.headers.get('set-cookie') ? [response.headers.get('set-cookie')] : []);
+    absorb(setCookies);
+    let json = null;
+    if (text !== '') {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = null;
+      }
+    }
+    if (!response.ok) {
+      const excerpt = json === null ? text.slice(0, 240) : JSON.stringify(json).slice(0, 240);
+      throw new Error(method + ' ' + path + ' -> ' + response.status + ' ' + excerpt);
+    }
+    return { status: response.status, json, text };
+  };
+  const accounts = () => credentials ?? resolveUsers();
+  const login = async (role = 'admin') => {
+    const account = accounts()[role];
+    if (!account) throw new Error('no credentials for role ' + role);
+    const response = await call('POST', '/auth/login', {
+      body: { email: account.email, [CREDENTIAL_FIELD_TYPE]: account[CREDENTIAL_FIELD_TYPE] },
+    });
+    if (!response.json || typeof response.json.csrfToken !== 'string') {
+      throw new Error('login ' + role + ' returned no CSRF token');
+    }
+    csrfToken = response.json.csrfToken;
+    return response.json.user ?? null;
+  };
+  const categories = async () => {
+    const response = await call('GET', '/categories');
+    return Array.isArray(response.json?.items) ? response.json.items : [];
+  };
+  const ensureCategory = async ({ marker }) => {
+    const existing = await categories();
+    if (existing.length > 0) return existing[0];
+    const response = await call('POST', '/categories', {
+      body: { name: 'Production ' + marker, slug: 'production-' + marker },
+    });
+    return response.json;
+  };
+  const createArticle = async (payload) => (await call('POST', '/articles', { body: payload })).json;
+  const article = async (id) => (await call('GET', '/articles/' + encodeURIComponent(id))).json;
+  const audit = async ({ pageSize = 100 } = {}) => {
+    const response = await call('GET', '/audit?pageSize=' + pageSize);
+    const items = Array.isArray(response.json?.items) ? response.json.items : [];
+    return { items, total: typeof response.json?.total === 'number' ? response.json.total : items.length };
+  };
+  return { base, login, categories, ensureCategory, createArticle, article, audit };
+}
+
+/**
+ * Collects the production evidence for one arm: reads the dist and the binary, then runs the
+ * checks with a live client and a restart hook supplied by the acceptance runner.
+ */
+async function runProductionScope({ origin, distDir, binary, workspaceRoot, timeoutMs, restart }) {
+  let dist = null;
+  try {
+    dist = await readDistDirectory(distDir);
+  } catch (error) {
+    dist = { path: 'frontend/dist', files: [], contents: {}, readError: describeError(error) };
+  }
+  const binaryInfo = { path: 'server', sha256: null, bytes: null, settings: null };
+  try {
+    const bytes = await readFile(binary);
+    binaryInfo.bytes = bytes;
+    binaryInfo.sha256 = sha256(bytes);
+    const settings = await runProcess('go', ['version', '-m', binary], { timeoutMs: 120000 });
+    binaryInfo.settings = settings.code === 0 ? settings.stdout.toString('utf8') : null;
+    if (settings.code !== 0) binaryInfo.settingsError = String(settings.stderr ?? '').trim().slice(0, 300);
+  } catch (error) {
+    binaryInfo.readError = describeError(error);
+  }
+  let report;
+  try {
+    report = await runProductionChecks({
+      dist,
+      binary: binaryInfo,
+      workspacePaths: [workspaceRoot],
+      client: createProductionClient({ origin, timeoutMs }),
+      restart,
+    });
+  } catch (error) {
+    const detail = 'the production run failed: ' + describeError(error);
+    report = {
+      results: PRODUCTION_CHECK_IDS.map((id) => productionResult(id, 'fail', detail)),
+      dist: { path: 'frontend/dist', files: Array.isArray(dist?.files) ? dist.files.length : 0 },
+      binary: null,
+      restart: null,
+    };
+  }
+  return buildProductionRecord({
+    results: report.results,
+    dist: report.dist,
+    binary: report.binary,
+    restart: report.restart,
+  });
+}
+
 // ------------------------------------------------------------------- server ----
 
 async function startServer({ binary, backendDir, env, origin, readyTimeoutMs }) {
@@ -2391,6 +2965,7 @@ export async function runAcceptance(options) {
     hidden: [],
     full: null,
     browser: null,
+    production: null,
     browserTooling: null,
     tools: null,
     sourceCommit: null,
@@ -2532,7 +3107,7 @@ export async function runAcceptance(options) {
     const binary = join(resolvedTemp, 'server');
     const buildEnv = { ...process.env, GOWORK: 'off', GOPROXY: 'off', GOFLAGS: '', CGO_ENABLED: '0', GOTOOLCHAIN: 'local' };
     log('arm ' + options.arm + ': building the frozen backend');
-    const build = await runProcess('go', ['build', '-trimpath', '-mod=readonly', '-o', binary, './cmd/server'], {
+    const build = await runProcess('go', [...BACKEND_BUILD_ARGUMENTS, '-o', binary, './cmd/server'], {
       cwd: backendDir,
       env: buildEnv,
       timeoutMs: 600000,
@@ -2562,10 +3137,11 @@ export async function runAcceptance(options) {
     const origin = 'http://127.0.0.1:' + port;
     const addressEnv = Object.fromEntries(ARMS[options.arm].addressKeys.map((key) => [key, '127.0.0.1:' + port]));
     log('arm ' + options.arm + ': serving on ' + origin);
+    const serverEnv = { ...runtimeEnv, ...addressEnv, ALLOW_INSECURE_COOKIE: '1' };
     context.server = await startServer({
       binary,
       backendDir,
-      env: { ...runtimeEnv, ...addressEnv, ALLOW_INSECURE_COOKIE: '1' },
+      env: serverEnv,
       origin,
       readyTimeoutMs: options.readyTimeoutMs,
     });
@@ -2632,6 +3208,32 @@ export async function runAcceptance(options) {
       });
       log('arm ' + options.arm + ': full scope ' + context.full.status
         + ' (' + context.full.passed + ' passed, ' + context.full.failed + ' failed)');
+
+      // The production evidence needs the built dist and a restartable backend, so it runs
+      // after the full scope and before the browser flows reuse the same origin.
+      context.stage = 'production';
+      log('arm ' + options.arm + ': production checks (dist, trimpath, restart)');
+      context.production = await runProductionScope({
+        origin,
+        distDir: join(workspace, 'frontend', 'dist'),
+        binary,
+        workspaceRoot: workspace,
+        timeoutMs: options.timeoutMs,
+        restart: async () => {
+          await stopServer(context.server, join(outDir, 'server-before-restart.log'));
+          context.server = null;
+          context.server = await startServer({
+            binary,
+            backendDir,
+            env: serverEnv,
+            origin,
+            readyTimeoutMs: options.readyTimeoutMs,
+          });
+        },
+      });
+      await writeFile(join(outDir, 'production.json'), JSON.stringify(context.production, null, 2) + NEWLINE);
+      log('arm ' + options.arm + ': production ' + context.production.status
+        + ' (' + context.production.passed + ' passed, ' + context.production.failed + ' failed)');
     }
 
     if (scope === BROWSER_SCOPE) {
@@ -2693,6 +3295,7 @@ export async function runAcceptance(options) {
     scope,
     full: context.full,
     browser: context.browser,
+    production: context.production,
     refusal,
     failure: failure ? { message: failure.message, details: failure.details ?? {} } : null,
   });
