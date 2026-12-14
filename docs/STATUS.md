@@ -169,6 +169,7 @@ M3 核查期间定位并修复的缺陷：
 - 新增 `benchmarks/evaluator/freeze.mjs`：从 git 提交冻结 arm-b/arm-e 应用源码、OrangeServe 副本、`packages/orangeview` 与 `packages/core`，逐文件 sha256、确定性排序。当前快照为 `benchmarks/snapshots/cms-8ba4ac76fb32/`（1.2 MB），旧快照 `cms-deb3e2afb373` 保持不动。
 - 新增 `benchmarks/evaluator/independent.mjs`：校验 manifest 与归档哈希；在仓库外临时目录解包（仓库内路径、隐藏夹具可达、哈希不符均失败关闭）；启动 PostgreSQL 17.12，构建后端并执行 71 项 CMS 验收。`--scope full` 追加 CMS workflow、categories、users、audit-db 与前端生产构建；`--task T06|T08|T15` 可选追加隐藏任务。输出 `acceptance.json`，`formal` 恒为 `false`，`independentReview` 恒为 `not_performed`。
 - 实跑：backend scope 下 B 与 E 各 `71/71`（`.ocf/d2-accept-keaJd7k1/`）；full scope 下 B 与 E 均 `status=pass`（`.ocf/d2-freeze2-bc645fd9b08b/arm-{B,E}/acceptance.json`）。
+- 新增 `--scope browser`：在隔离实例上构建前端、随机端口预览并代理 API，用 Playwright Chromium 执行登录、仪表盘、文章提交、分类增删改、用户创建停用与审计 7 条流程。实跑 B 与 E 均 `status=pass`、browser `7/7`（`.ocf/d2-browser-lmgpawjh/`）；汇总 passed 为 B 123、E 125，差异来自 `cms-users` 并发停用竞态产生的 1–3 条 `unverified` 观测，既不计通过也不计失败。
 - 限制：full scope 的前端构建复用宿主已安装的 `node_modules` 与 `packages/*` 依赖，快照冻结的是源码而非依赖；宿主缺依赖时该项失败关闭。这是同作者预演，不能充当正式独立签核。
 
 ### D3 启动：Stage-2 计划与门禁
@@ -177,7 +178,8 @@ M3 核查期间定位并修复的缺陷：
 - 新增 `benchmarks/analysis/stage2-run.mjs`：四道门禁（D2 manifest、独立资格记录、预算批准、provider 冻结 + 宿主注入 provider）。`benchmarks/analysis/stage2-records.mjs` 把后三道从“文件存在”升级为字段校验：资格记录须 `formal:true`、`independentReview.signed:true`、覆盖 B/E 并引用 D2 哈希；预算批准须匹配 planId 与金额上限；provider 记录须固定模型且给出显式单价，缺价即拒绝。
 - 实跑 `--dry-run`：仅 manifest 通过，其余 3 道拒绝并逐条给出修复与复现命令，退出 3，不加载 provider、不产生付费调用。
 - 新增 `scripts/pilot-provider-adapter.mjs`：把实时 token/工具/时限强制做成可注入的 provider 适配器，含输入预检、输出上限、工具调用计数与中止；仅本地假服务测试，尚未接入真实端点，因此 D1 的 token 上限仍只靠提示声明。
-- 测试：`corepack pnpm test:m0` 454/454。
+- 新增 `benchmarks/analysis/stage2-e1.mjs`：E1 绿地任务的 prepare/accept 脚手架。prepare 对 T01–T04 生成 fresh workspace 并输出确定性哈希（两次一致）；accept 构建并启动隔离后端、执行公开与隐藏验收，隐藏用例缺失时明确记 `not_covered`，全程拒绝模型调用。实跑 T01：公开 CMS 检查因 starter 不是完整 CMS 而失败，`not_covered` 记录隐藏用例仅覆盖 T06/T08/T15；这是脚手架的真实结果，不是通过。
+- 测试：`corepack pnpm test:m0` 477/477。
 - 仍未具备：外部独立评审签署、模型/单价冻结记录、预算批准文件。缺一项即拒绝进入 Stage-2。
 
 ## M6 证据（基准脚手架、真实运行时负载与离线报告）

@@ -19,7 +19,7 @@
 ```sh
 node benchmarks/evaluator/independent.mjs \
   --manifest benchmarks/snapshots/cms-8ba4ac76fb32/manifest.json \
-  --arm B --scope full --out .ocf/review-B
+  --arm B --scope browser --out .ocf/review-B   # full 的后端套件 + Playwright 浏览器流程
 node benchmarks/analysis/stage2-plan.mjs \
   --manifest benchmarks/snapshots/cms-8ba4ac76fb32/manifest.json \
   --out .ocf/review-plan --json
@@ -34,7 +34,8 @@ node benchmarks/analysis/stage2-run.mjs \
 1. 快照哈希与 manifest 一致，且解包目录位于仓库之外。
 2. 隐藏夹具不在被测工作区内，评审者独立持有隐藏用例。
 3. `acceptance.json` 的 `formal` 只能由签署流程改为 `true`，工具自身恒输出 `false`。
-3a. `--scope full` 的前端构建复用宿主依赖，评审者须确认宿主的 `node_modules` 与 `packages/*` 依赖来源可审计；依赖未随快照冻结是已知限制。
+3a. `--scope full` 与 `--scope browser` 的前端构建复用宿主依赖，评审者须确认宿主的 `node_modules` 与 `packages/*` 依赖来源可审计；依赖未随快照冻结是已知限制。
+3b. `--scope browser` 的 7 条流程必须全部通过；`cms-users` 并发停用竞态产生的 `unverified` 观测既不计通过也不计失败，评审者应单独复核其条数。
 4. Stage-2 资格记录须为 `kind: stage2-qualification`、`formal: true`、`independentReview.signed: true`，并覆盖 B 与 E。
 5. 预算批准记录须引用计划 id，且金额与上限一致。
 6. 模型与单价已冻结；未冻结时 Stage-2 必须继续拒绝。
