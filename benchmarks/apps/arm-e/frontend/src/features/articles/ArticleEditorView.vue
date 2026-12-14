@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/vue-query";
 import { computed, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { messageFor } from "../../platform/errors";
+import { focusFirstInvalid, type FocusTarget } from "../../platform/focus";
 import { articleInputSchema } from "../../platform/schema";
 import type { Article, ArticleInput, ArticleStatus } from "../../platform/schema";
 import { useSessionStore } from "../../platform/session";
@@ -27,7 +28,24 @@ const version = ref(1);
 const status = ref<ArticleStatus>("draft");
 const message = ref("");
 const fieldError = ref("");
+const invalidField = ref<keyof ArticleInput | "">("");
 const needsReload = ref(false);
+
+const titleInput = ref<HTMLInputElement | null>(null);
+const slugInput = ref<HTMLInputElement | null>(null);
+const categorySelect = ref<HTMLSelectElement | null>(null);
+const tagsInput = ref<HTMLInputElement | null>(null);
+const bodyInput = ref<HTMLTextAreaElement | null>(null);
+const errorSurface = ref<HTMLElement | null>(null);
+
+/** Document order decides which invalid control takes focus after a rejected submit. */
+const FOCUS_TARGETS: FocusTarget[] = [
+  { key: "title", input: titleInput },
+  { key: "slug", input: slugInput },
+  { key: "categoryId", input: categorySelect },
+  { key: "tags", input: tagsInput },
+  { key: "body", input: bodyInput },
+];
 const editable = computed(() => creating.value || status.value === "draft");
 
 const categories = useQuery(() =>
@@ -53,6 +71,7 @@ function apply(article: Article) {
   baseline.value = snapshot();
   message.value = "";
   fieldError.value = "";
+  invalidField.value = "";
   needsReload.value = false;
 }
 
@@ -80,17 +99,28 @@ function parseForm(): ArticleInput | undefined {
   const tags = tagText.value.split(",").map((tag) => tag.trim()).filter((tag) => tag !== "");
   const parsed = articleInputSchema.safeParse({ ...form.value, tags });
   if (!parsed.success) {
-    fieldError.value = parsed.error.issues[0]?.message ?? "The form is not valid.";
+    const issue = parsed.error.issues[0];
+    const key = issue?.path[0];
+    fieldError.value = issue?.message ?? "The form is not valid.";
+    invalidField.value = typeof key === "string" ? (key as keyof ArticleInput) : "";
     return undefined;
   }
   fieldError.value = "";
+  invalidField.value = "";
   return parsed.data;
 }
 
 async function save() {
   message.value = "";
   const input = parseForm();
-  if (!input) return;
+  if (!input) {
+    await focusFirstInvalid(
+      FOCUS_TARGETS,
+      invalidField.value === "" ? [] : [invalidField.value],
+      errorSurface,
+    );
+    return;
+  }
   try {
     if (creating.value) {
       const submitted = snapshot();
@@ -155,15 +185,15 @@ async function reload() {
         <legend>Content</legend>
         <p>
           <label for="article-title">Title</label>
-          <input id="article-title" v-model="form.title" type="text" name="title" maxlength="160" required>
+          <input id="article-title" ref="titleInput" v-model="form.title" type="text" name="title" maxlength="160" required>
         </p>
         <p>
           <label for="article-slug">Slug</label>
-          <input id="article-slug" v-model="form.slug" type="text" name="slug" maxlength="120" required>
+          <input id="article-slug" ref="slugInput" v-model="form.slug" type="text" name="slug" maxlength="120" required>
         </p>
         <p>
           <label for="article-category">Category</label>
-          <select id="article-category" v-model="form.categoryId" name="categoryId" required>
+          <select id="article-category" ref="categorySelect" v-model="form.categoryId" name="categoryId" required>
             <option value="" disabled>Choose a category</option>
             <option v-for="category in categories.data.value?.items ?? []" :key="category.id" :value="category.id">
               {{ category.name }}
@@ -172,15 +202,15 @@ async function reload() {
         </p>
         <p>
           <label for="article-tags">Tags</label>
-          <input id="article-tags" v-model="tagText" type="text" name="tags" aria-describedby="article-tags-hint">
+          <input id="article-tags" ref="tagsInput" v-model="tagText" type="text" name="tags" aria-describedby="article-tags-hint">
           <span id="article-tags-hint">Comma separated, lowercase, at most ten tags.</span>
         </p>
         <p>
           <label for="article-body">Body</label>
-          <textarea id="article-body" v-model="form.body" name="body" rows="12" required />
+          <textarea id="article-body" ref="bodyInput" v-model="form.body" name="body" rows="12" required />
         </p>
       </fieldset>
-      <p v-if="fieldError" role="alert">{{ fieldError }}</p>
+      <p v-if="fieldError" ref="errorSurface" role="alert" tabindex="-1">{{ fieldError }}</p>
       <button v-if="editable" type="submit" :disabled="create.isPending.value || update.isPending.value">
         {{ creating ? "Create draft" : "Save draft" }}
       </button>

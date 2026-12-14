@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { codeOf, messageOf } from '../api/errors';
 import { categoryApi } from '../api/endpoints';
+import { focusFirstInvalid, type FocusTarget } from '../focus';
 import { useSessionStore } from '../stores/session';
 
 const session = useSessionStore();
@@ -25,6 +26,16 @@ const editForm = reactive({ name: '', slug: '' });
 const formError = ref<string | null>(null);
 const pending = ref(false);
 
+const nameInput = ref<HTMLInputElement | null>(null);
+const slugInput = ref<HTMLInputElement | null>(null);
+const errorSurface = ref<HTMLElement | null>(null);
+
+/** Document order decides which invalid control takes focus after a rejected submit. */
+const FOCUS_TARGETS: FocusTarget[] = [
+  { key: 'name', input: nameInput },
+  { key: 'slug', input: slugInput },
+];
+
 const categoriesQuery = useQuery({
   queryKey: ['console-categories'],
   queryFn: () => categoryApi.list(),
@@ -39,7 +50,13 @@ async function create(): Promise<void> {
   formError.value = null;
   const parsed = categorySchema.safeParse(createForm);
   if (!parsed.success) {
-    formError.value = parsed.error.issues[0]?.message ?? 'Check the form.';
+    const issue = parsed.error.issues[0];
+    formError.value = issue?.message ?? 'Check the form.';
+    await focusFirstInvalid(
+      FOCUS_TARGETS,
+      issue === undefined ? [] : [String(issue.path[0])],
+      errorSurface,
+    );
     return;
   }
   pending.value = true;
@@ -110,16 +127,16 @@ async function remove(id: string): Promise<void> {
     <h1 id="categories-heading">Categories</h1>
     <p class="muted">Editors and administrators manage categories. Categories in use cannot be deleted.</p>
 
-    <p v-if="formError" class="alert" role="alert">{{ formError }}</p>
+    <p v-if="formError" ref="errorSurface" class="alert" role="alert" tabindex="-1">{{ formError }}</p>
 
     <form v-if="session.canReview" class="toolbar" @submit.prevent="create">
       <div class="field">
         <label for="new-name">Name</label>
-        <input id="new-name" v-model="createForm.name" type="text" maxlength="100" />
+        <input id="new-name" ref="nameInput" v-model="createForm.name" type="text" maxlength="100" />
       </div>
       <div class="field">
         <label for="new-slug">Slug</label>
-        <input id="new-slug" v-model="createForm.slug" type="text" maxlength="120" />
+        <input id="new-slug" ref="slugInput" v-model="createForm.slug" type="text" maxlength="120" />
       </div>
       <button type="submit" :disabled="pending">Create category</button>
     </form>

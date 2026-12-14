@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { ApiError } from '../api/client';
 import { messageOf } from '../api/errors';
+import { focusFirstInvalid, type FocusTarget } from '../focus';
 import { useSessionStore } from '../stores/session';
 
 const credentialsSchema = z.object({
@@ -27,6 +28,16 @@ const fieldErrors = ref<{ email?: string; secret?: string }>({});
 const formError = ref<string | null>(null);
 const pending = ref(false);
 
+const emailInput = ref<HTMLInputElement | null>(null);
+const secretInput = ref<HTMLInputElement | null>(null);
+const errorSurface = ref<HTMLElement | null>(null);
+
+/** Document order decides which invalid control takes focus after a rejected submit. */
+const FOCUS_TARGETS: FocusTarget[] = [
+  { key: 'email', input: emailInput },
+  { key: 'secret', input: secretInput },
+];
+
 /** safeRedirect keeps the redirect target local so login cannot be an open redirect. */
 function safeRedirect(raw: unknown): string {
   if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//')) {
@@ -44,6 +55,7 @@ async function submit(): Promise<void> {
       const key = issue.path[0];
       if (key === 'email' || key === 'secret') fieldErrors.value[key] = issue.message;
     }
+    await focusFirstInvalid(FOCUS_TARGETS, Object.keys(fieldErrors.value), errorSurface);
     return;
   }
   fieldErrors.value = {};
@@ -72,6 +84,7 @@ async function submit(): Promise<void> {
         <label for="email">Email</label>
         <input
           id="email"
+          ref="emailInput"
           v-model="email"
           type="email"
           autocomplete="username"
@@ -85,6 +98,7 @@ async function submit(): Promise<void> {
         <label for="secret">Password</label>
         <input
           id="secret"
+          ref="secretInput"
           v-model="secret"
           :type="SECRET_FIELD"
           :autocomplete="SECRET_AUTOCOMPLETE"
@@ -94,7 +108,7 @@ async function submit(): Promise<void> {
         />
         <p v-if="fieldErrors.secret" id="secret-error" class="alert">{{ fieldErrors.secret }}</p>
       </div>
-      <p v-if="formError" class="alert" role="alert">{{ formError }}</p>
+      <p v-if="formError" ref="errorSurface" class="alert" role="alert" tabindex="-1">{{ formError }}</p>
       <button type="submit" :disabled="pending">{{ pending ? 'Signing in…' : 'Sign in' }}</button>
     </form>
   </section>

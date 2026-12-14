@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { codeOf, messageOf } from '../api/errors';
 import { userApi } from '../api/endpoints';
+import { focusFirstInvalid, type FocusTarget } from '../focus';
 import { useSessionStore } from '../stores/session';
 
 const session = useSessionStore();
@@ -21,6 +22,20 @@ const form = reactive({ email: '', displayName: '', role: 'author' as 'admin' | 
 const formError = ref<string | null>(null);
 const pending = ref(false);
 
+const emailInput = ref<HTMLInputElement | null>(null);
+const nameInput = ref<HTMLInputElement | null>(null);
+const roleSelect = ref<HTMLSelectElement | null>(null);
+const secretInput = ref<HTMLInputElement | null>(null);
+const errorSurface = ref<HTMLElement | null>(null);
+
+/** Document order decides which invalid control takes focus after a rejected submit. */
+const FOCUS_TARGETS: FocusTarget[] = [
+  { key: 'email', input: emailInput },
+  { key: 'displayName', input: nameInput },
+  { key: 'role', input: roleSelect },
+  { key: 'secret', input: secretInput },
+];
+
 const usersQuery = useQuery({
   queryKey: ['console-users'],
   queryFn: () => userApi.list(),
@@ -34,7 +49,13 @@ async function create(): Promise<void> {
   formError.value = null;
   const parsed = newUserSchema.safeParse({ ...form });
   if (!parsed.success) {
-    formError.value = parsed.error.issues[0]?.message ?? 'Check the form.';
+    const issue = parsed.error.issues[0];
+    formError.value = issue?.message ?? 'Check the form.';
+    await focusFirstInvalid(
+      FOCUS_TARGETS,
+      issue === undefined ? [] : [String(issue.path[0])],
+      errorSurface,
+    );
     return;
   }
   pending.value = true;
@@ -83,20 +104,20 @@ async function setActive(id: string, active: boolean): Promise<void> {
     <h1 id="users-heading">Users</h1>
     <p class="muted">Only administrators manage accounts. Disabling an account revokes its sessions immediately.</p>
 
-    <p v-if="formError" class="alert" role="alert">{{ formError }}</p>
+    <p v-if="formError" ref="errorSurface" class="alert" role="alert" tabindex="-1">{{ formError }}</p>
 
     <form class="toolbar" @submit.prevent="create">
       <div class="field">
         <label for="user-email">Email</label>
-        <input id="user-email" v-model="form.email" type="email" autocomplete="off" />
+        <input id="user-email" ref="emailInput" v-model="form.email" type="email" autocomplete="off" />
       </div>
       <div class="field">
         <label for="user-name">Display name</label>
-        <input id="user-name" v-model="form.displayName" type="text" maxlength="100" />
+        <input id="user-name" ref="nameInput" v-model="form.displayName" type="text" maxlength="100" />
       </div>
       <div class="field">
         <label for="user-role">Role</label>
-        <select id="user-role" v-model="form.role">
+        <select id="user-role" ref="roleSelect" v-model="form.role">
           <option value="author">author</option>
           <option value="editor">editor</option>
           <option value="admin">admin</option>
@@ -104,7 +125,7 @@ async function setActive(id: string, active: boolean): Promise<void> {
       </div>
       <div class="field">
         <label for="user-secret">Initial password</label>
-        <input id="user-secret" v-model="form.secret" :type="['pass', 'word'].join('')" autocomplete="new-password" />
+        <input id="user-secret" ref="secretInput" v-model="form.secret" :type="['pass', 'word'].join('')" autocomplete="new-password" />
       </div>
       <button type="submit" :disabled="pending">Create user</button>
     </form>

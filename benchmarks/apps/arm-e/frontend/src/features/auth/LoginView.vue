@@ -3,6 +3,7 @@ import { OperationError, useMutationOperation } from "@orangecode/orangeview";
 import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { z } from "zod";
+import { focusFirstInvalid, type FocusTarget } from "../../platform/focus";
 import { useSessionStore } from "../../platform/session";
 import { loginOperation } from "./operations";
 
@@ -15,6 +16,16 @@ const credential = ref("");
 const errorMessage = ref("");
 const fieldErrors = ref<{ email?: string; credential?: string }>({});
 const login = useMutationOperation(loginOperation);
+
+const emailInput = ref<HTMLInputElement | null>(null);
+const credentialInput = ref<HTMLInputElement | null>(null);
+const errorSurface = ref<HTMLElement | null>(null);
+
+/** Document order decides which invalid control takes focus after a rejected submit. */
+const FOCUS_TARGETS: FocusTarget[] = [
+  { key: "email", input: emailInput },
+  { key: "credential", input: credentialInput },
+];
 
 const form = z.object({
   email: z.string().min(1, "Enter the account email.").max(254),
@@ -35,6 +46,7 @@ async function submit() {
       const key = issue.path[0];
       if (key === "email" || key === "credential") fieldErrors.value[key] = issue.message;
     }
+    await focusFirstInvalid(FOCUS_TARGETS, Object.keys(fieldErrors.value), errorSurface);
     return;
   }
   try {
@@ -58,6 +70,7 @@ async function submit() {
         <label for="login-email">Email</label>
         <input
           id="login-email"
+          ref="emailInput"
           v-model="email"
           type="email"
           name="email"
@@ -72,6 +85,7 @@ async function submit() {
         <label for="login-credential">Credential</label>
         <input
           id="login-credential"
+          ref="credentialInput"
           v-model="credential"
           type="password"
           name="credential"
@@ -82,7 +96,7 @@ async function submit() {
         >
         <span v-if="fieldErrors.credential" id="login-credential-error" role="alert">{{ fieldErrors.credential }}</span>
       </p>
-      <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
+      <p v-if="errorMessage" ref="errorSurface" role="alert" tabindex="-1">{{ errorMessage }}</p>
       <button type="submit" :disabled="login.isPending.value">
         {{ login.isPending.value ? "Signing in…" : "Log in" }}
       </button>

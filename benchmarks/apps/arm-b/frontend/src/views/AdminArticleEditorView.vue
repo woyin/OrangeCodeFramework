@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { ApiError } from '../api/client';
 import { codeOf, messageOf } from '../api/errors';
 import { articleApi, categoryApi } from '../api/endpoints';
+import { focusFirstInvalid, type FocusTarget } from '../focus';
 import { useSessionStore } from '../stores/session';
 import type { Article } from '../api/schemas';
 
@@ -46,6 +47,22 @@ const conflict = ref<string | null>(null);
 const pending = ref(false);
 const dirty = ref(false);
 const loadedSnapshot = ref('');
+
+const titleInput = ref<HTMLInputElement | null>(null);
+const slugInput = ref<HTMLInputElement | null>(null);
+const categorySelect = ref<HTMLSelectElement | null>(null);
+const tagsInput = ref<HTMLInputElement | null>(null);
+const bodyInput = ref<HTMLTextAreaElement | null>(null);
+const errorSurface = ref<HTMLElement | null>(null);
+
+/** Document order decides which invalid control takes focus after a rejected submit. */
+const FOCUS_TARGETS: FocusTarget[] = [
+  { key: 'title', input: titleInput },
+  { key: 'slug', input: slugInput },
+  { key: 'categoryId', input: categorySelect },
+  { key: 'tags', input: tagsInput },
+  { key: 'body', input: bodyInput },
+];
 
 const categoriesQuery = useQuery({
   queryKey: ['console-categories'],
@@ -127,7 +144,10 @@ async function save(): Promise<void> {
   formError.value = null;
   conflict.value = null;
   const body = payload();
-  if (!body) return;
+  if (!body) {
+    await focusFirstInvalid(FOCUS_TARGETS, Object.keys(fieldErrors.value), errorSurface);
+    return;
+  }
   pending.value = true;
   try {
     if (isNew.value) {
@@ -218,22 +238,22 @@ onBeforeRouteLeave(() => {
       {{ conflict }}
       <button type="button" @click="reload()">Reload the latest version</button>
     </p>
-    <p v-if="formError" class="alert" role="alert">{{ formError }}</p>
+    <p v-if="formError" ref="errorSurface" class="alert" role="alert" tabindex="-1">{{ formError }}</p>
 
     <form class="stack" novalidate @submit.prevent="save">
       <div class="field">
         <label for="title">Title</label>
-        <input id="title" v-model="form.title" type="text" maxlength="160" :disabled="!editable" />
+        <input id="title" ref="titleInput" v-model="form.title" type="text" maxlength="160" :disabled="!editable" />
         <p v-if="fieldErrors.title" class="alert">{{ fieldErrors.title }}</p>
       </div>
       <div class="field">
         <label for="slug">Slug</label>
-        <input id="slug" v-model="form.slug" type="text" maxlength="120" :disabled="!editable" />
+        <input id="slug" ref="slugInput" v-model="form.slug" type="text" maxlength="120" :disabled="!editable" />
         <p v-if="fieldErrors.slug" class="alert">{{ fieldErrors.slug }}</p>
       </div>
       <div class="field">
         <label for="category">Category</label>
-        <select id="category" v-model="form.categoryId" :disabled="!editable">
+        <select id="category" ref="categorySelect" v-model="form.categoryId" :disabled="!editable">
           <option value="">Select a category</option>
           <option v-for="category in categoriesQuery.data.value?.items ?? []" :key="category.id" :value="category.id">
             {{ category.name }}
@@ -243,12 +263,12 @@ onBeforeRouteLeave(() => {
       </div>
       <div class="field">
         <label for="tags">Tags (comma separated, lowercase)</label>
-        <input id="tags" v-model="form.tagsText" type="text" :disabled="!editable" />
+        <input id="tags" ref="tagsInput" v-model="form.tagsText" type="text" :disabled="!editable" />
         <p v-if="fieldErrors.tags" class="alert">{{ fieldErrors.tags }}</p>
       </div>
       <div class="field">
         <label for="body">Body (plain text)</label>
-        <textarea id="body" v-model="form.body" :disabled="!editable"></textarea>
+        <textarea id="body" ref="bodyInput" v-model="form.body" :disabled="!editable"></textarea>
         <p v-if="fieldErrors.body" class="alert">{{ fieldErrors.body }}</p>
       </div>
 
