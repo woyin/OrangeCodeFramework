@@ -16,7 +16,14 @@
 //  11. the host dependency cache is reused, never downloaded, for the frozen packages;
 //  12. the browser scope parses, aggregates its flows strictly, mirrors the frozen browser
 //      scripts' labels and selectors, and refuses a missing playwright/chromium instead of
-//      skipping flows. No test in this file launches a browser.
+//      skipping flows. No test in this file launches a browser;
+//  13. the manifest records dependency provenance (root lockfile hash, pinned package
+//      manager, digest of every frozen linked module's dependency declarations) without
+//      freezing node_modules;
+//  14. the runner verifies that provenance after unpacking and fails closed on a drifted
+//      host lockfile, a changed declaration or a missing node_modules tree;
+//  15. a snapshot frozen before provenance existed still verifies and is recorded as
+//      "not_recorded", never as a verified dependency set.
 
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -29,8 +36,11 @@ import {
   RefusalError,
   UsageError,
   contentDigest,
+  createDependencyProvenance,
   createManifest,
   createTar,
+  dependencyDeclarationSummary,
+  describePackageManager,
   exclusionReason,
   extractTar,
   freezeSnapshot,
@@ -47,6 +57,10 @@ import {
 import {
   BROWSER_FLOWS,
   BROWSER_PROFILES,
+  DEPENDENCY_PROVENANCE_MISMATCH,
+  DEPENDENCY_PROVENANCE_UNRECORDED,
+  DEPENDENCY_PROVENANCE_VERIFIED,
+  FRONTEND_DEPENDENCY_SECTIONS,
   BROWSER_REQUIRED_TOOLS,
   BROWSER_SCOPE,
   BROWSER_SEMANTICS_FILES,
@@ -71,6 +85,7 @@ import {
   linkFrozenWorkspacePackages,
   linkLinkedModuleDependencies,
   fullScopeVerdict,
+  hostedDependencyNames,
   main,
   missingTools,
   normalizeBrowserFlows,
@@ -83,6 +98,7 @@ import {
   runAcceptance,
   summarizeChecks,
   uncoveredFileDependencies,
+  verifyDependencyProvenance,
 } from './independent.mjs';
 
 const COMMIT = 'a'.repeat(40);
@@ -1271,4 +1287,476 @@ test('frozen workspace packages reuse the host dependency cache', async (t) => {
     () => linkLinkedModuleDependencies({ repositoryRoot, unpackedRoot, records: [records[1]] }),
     /does not freeze the workspace dependencies of @orangecode\/orangeview -> @orangecode\/core/,
   );
+});
+
+// -------------------------------------------------- dependency provenance ----
+
+/** A linked-module package record, shaped the way freeze.mjs writes one. */
+function moduleRecord(module, root, files) {
+  return {
+    kind: 'linked',
+    module,
+    root,
+    archiveName: 'linked-' + module.replace(/^@[^/]+\//, '') + '.tar',
+    files,
+    excluded: [],
+    totalBytes: files.reduce((sum, file) => sum + file.bytes, 0),
+    archiveSha256: 'c'.repeat(64),
+    archiveBytes: 1024,
+    contentSha256: contentDigest(files),
+  };
+}
+
+/**
+ * A synthetic host and unpacked tree that satisfy one recorded dependency provenance: the
+ * frozen declarations, the host lockfile, the pinned package manager and the installed
+ * node_modules all agree. Every provenance test below changes exactly one of them.
+ */
+async function provenanceFixture(t) {
+  const scratch = await scratchDirectory(t);
+  const repositoryRoot = join(scratch, 'host');
+  const unpackedRoot = join(scratch, 'work');
+  const armRoot = 'benchmarks/apps/arm-b';
+  const lockfileBytes = Buffer.from('lockfileVersion: 9.0\n', 'utf8');
+  const rootPackageBytes = Buffer.from(JSON.stringify({ name: 'ocf', packageManager: 'pnpm@10.32.1' }), 'utf8');
+  const corePackageBytes = Buffer.from(JSON.stringify({
+    name: '@orangecode/core',
+    dependencies: { ajv: '8.20.0' },
+  }), 'utf8');
+  const viewPackageBytes = Buffer.from(JSON.stringify({
+    name: '@orangecode/orangeview',
+    dependencies: { '@orangecode/core': 'workspace:*', zod: '4.6.7' },
+    devDependencies: { vite: '8.0.16' },
+  }), 'utf8');
+  const frontendPackageBytes = Buffer.from(JSON.stringify({
+    name: 'arm-b-view',
+    dependencies: { vue: '3.5.42', '@orangecode/orangeview': 'file:../../../../packages/orangeview' },
+    devDependencies: { vite: '^7.1.5' },
+  }), 'utf8');
+  await writeFileTree(unpackedRoot, {
+    'packages/core/package.json': corePackageBytes.toString('utf8'),
+    'packages/orangeview/package.json': viewPackageBytes.toString('utf8'),
+    'go/orangeserve/go.mod': 'module example.com/orangecode/orangeserve\n',
+    [armRoot + '/frontend/package.json']: frontendPackageBytes.toString('utf8'),
+  });
+  await writeFileTree(repositoryRoot, {
+    'pnpm-lock.yaml': lockfileBytes.toString('utf8'),
+    'package.json': rootPackageBytes.toString('utf8'),
+    'packages/core/node_modules/ajv/index.js': 'export {};\n',
+    'packages/orangeview/node_modules/zod/index.js': 'export {};\n',
+    [armRoot + '/frontend/node_modules/vue/package.json']: '{"name":"vue"}\n',
+    [armRoot + '/frontend/node_modules/vite/package.json']: '{"name":"vite"}\n',
+  });
+  const provenance = createDependencyProvenance({
+    lockfileBytes,
+    rootPackageJsonBytes: rootPackageBytes,
+    declarations: [
+      { module: '@orangecode/core', root: 'packages/core', packageJsonBytes: corePackageBytes },
+      { module: '@orangecode/orangeview', root: 'packages/orangeview', packageJsonBytes: viewPackageBytes },
+    ],
+  });
+  const manifest = {
+    sourceCommit: COMMIT,
+    linkedModules: [
+      { module: '@orangecode/core', root: 'packages/core', files: [] },
+      { module: '@orangecode/orangeview', root: 'packages/orangeview', files: [] },
+      { module: 'example.com/orangecode/orangeserve', root: 'go/orangeserve', files: [] },
+    ],
+    dependencyProvenance: provenance,
+  };
+  return {
+    scratch,
+    repositoryRoot,
+    unpackedRoot,
+    armRoot,
+    manifest,
+    provenance,
+    lockfileBytes,
+    rootPackageBytes,
+    corePackageBytes,
+    viewPackageBytes,
+  };
+}
+
+/** Runs the provenance check with the fixture's host and unpacked tree. */
+function checkProvenance(fixture, overrides = {}) {
+  return verifyDependencyProvenance({
+    manifest: fixture.manifest,
+    repositoryRoot: fixture.repositoryRoot,
+    unpackedRoot: fixture.unpackedRoot,
+    scope: 'full',
+    armRoot: fixture.armRoot,
+    ...overrides,
+  });
+}
+
+test('a manifest can only seal a complete dependency provenance', () => {
+  const lockfileBytes = Buffer.from('lockfileVersion: 9.0\n', 'utf8');
+  const rootPackageBytes = Buffer.from(JSON.stringify({ packageManager: 'pnpm@10.32.1' }), 'utf8');
+  const declaration = {
+    module: '@orangecode/core',
+    root: 'packages/core',
+    packageJsonBytes: Buffer.from('{"name":"@orangecode/core"}', 'utf8'),
+  };
+  const provenance = createDependencyProvenance({
+    lockfileBytes,
+    rootPackageJsonBytes: rootPackageBytes,
+    declarations: [declaration],
+  });
+  assert.equal(provenance.nodeModulesSource, 'host');
+  assert.equal(provenance.lockfile.sha256, sha256(lockfileBytes));
+  assert.equal(provenance.lockfile.bytes, lockfileBytes.length);
+  assert.deepEqual(describePackageManager({ packageManager: 'pnpm@10.32.1' }), {
+    field: 'pnpm@10.32.1',
+    name: 'pnpm',
+    version: '10.32.1',
+  });
+  assert.throws(() => describePackageManager({}), /declares no usable packageManager/);
+  assert.throws(() => createDependencyProvenance({ lockfileBytes: Buffer.alloc(0), rootPackageJsonBytes: rootPackageBytes }), /lockfile is empty/);
+
+  const arm = packageRecord('B', [fileRecord('benchmarks/apps/arm-b/README.md', 'b')]);
+  const core = moduleRecord('@orangecode/core', 'packages/core', [
+    fileRecord('packages/core/package.json', '{"name":"@orangecode/core"}'),
+  ]);
+  // A declaration for a module the manifest does not freeze is refused at seal time.
+  assert.throws(
+    () => createManifest({ sourceCommit: COMMIT, sourceRef: 'HEAD', packages: [arm], dependencyProvenance: provenance }),
+    /declares @orangecode\/core at packages\/core but the manifest freezes nothing there/,
+  );
+  const sealed = createManifest({ sourceCommit: COMMIT, sourceRef: 'HEAD', packages: [arm, core], dependencyProvenance: provenance });
+  assert.equal(verifyManifest(sealed).dependencyProvenance.lockfile.sha256, provenance.lockfile.sha256);
+  // Reordering the declarations never changes the sealed bytes.
+  const reordered = createManifest({
+    sourceCommit: COMMIT,
+    sourceRef: 'HEAD',
+    packages: [core, arm],
+    dependencyProvenance: { ...provenance, declarations: [...provenance.declarations] },
+  });
+  assert.equal(serializeManifest(reordered), serializeManifest(sealed));
+  // A provenance record modified after sealing is a tampered manifest.
+  const altered = structuredClone(sealed);
+  altered.dependencyProvenance.declarations[0].declarations.sha256 = 'd'.repeat(64);
+  assert.throws(() => verifyManifest(altered), /self hash does not match/);
+  // A manifest without provenance stays valid evidence: older snapshots are not refused.
+  const legacy = structuredClone(sealed);
+  delete legacy.dependencyProvenance;
+  delete legacy.manifestSha256;
+  legacy.manifestSha256 = manifestDigest(legacy);
+  assert.equal(verifyManifest(legacy).dependencyProvenance, undefined);
+  assert.equal(createManifest({ sourceCommit: COMMIT, sourceRef: 'HEAD', packages: [arm] }).dependencyProvenance, undefined);
+});
+
+test('the frozen manifest records the lockfile, the package manager and the declarations', async (t) => {
+  if (!gitAvailable) return t.skip('git history is not available in this checkout');
+  const scratch = await scratchDirectory(t);
+  const frozen = await freezeSnapshot({ outDir: join(scratch, 'snapshot') });
+  const provenance = frozen.manifest.dependencyProvenance;
+  assert.ok(provenance, 'freeze must record dependency provenance');
+  assert.equal(provenance.schemaVersion, '1.0');
+  assert.equal(provenance.nodeModulesSource, 'host');
+  // The lockfile is recorded by hash and never copied into the snapshot.
+  const lockBytes = await readFile(join(REPOSITORY_ROOT, 'pnpm-lock.yaml'));
+  assert.equal(provenance.lockfile.path, 'pnpm-lock.yaml');
+  assert.equal(provenance.lockfile.sha256, sha256(lockBytes));
+  assert.equal(provenance.lockfile.bytes, lockBytes.length);
+  assert.equal(await stat(join(scratch, 'snapshot', 'pnpm-lock.yaml')).then(() => true, () => false), false);
+  const rootPackage = JSON.parse(await readFile(join(REPOSITORY_ROOT, 'package.json'), 'utf8'));
+  assert.deepEqual(provenance.packageManager, describePackageManager(rootPackage));
+  assert.equal(provenance.packageManager.version, rootPackage.packageManager.slice('pnpm@'.length));
+  // One declaration record per frozen node module, computed from the frozen bytes.
+  assert.deepEqual(provenance.declarations.map((entry) => entry.root), ['packages/core', 'packages/orangeview']);
+  for (const entry of provenance.declarations) {
+    const module = frozen.manifest.linkedModules.find((candidate) => candidate.root === entry.root);
+    const recorded = module.files.find((file) => file.path === entry.packageJson.path);
+    assert.equal(entry.packageJson.sha256, recorded.sha256);
+    assert.equal(entry.packageJson.bytes, recorded.bytes);
+    const archive = frozen.packages.find((pkg) => pkg.root === entry.root);
+    const frozenBytes = readTar(archive.archiveBuffer).find((file) => file.path === entry.packageJson.path).data;
+    assert.equal(entry.declarations.sha256, dependencyDeclarationSummary(JSON.parse(frozenBytes.toString('utf8'))).sha256);
+    assert.equal(
+      entry.declarations.total,
+      Object.values(entry.declarations.sections).reduce((sum, count) => sum + count, 0),
+    );
+  }
+  // node_modules is never frozen; only the declarations are recorded.
+  for (const module of frozen.manifest.linkedModules) {
+    assert.equal(module.files.some((file) => file.path.split('/').includes('node_modules')), false);
+  }
+  assert.equal(verifyManifest(frozen.manifest).dependencyProvenance.lockfile.sha256, provenance.lockfile.sha256);
+  const second = await freezeSnapshot({ outDir: join(scratch, 'second') });
+  assert.equal(second.manifestText, frozen.manifestText);
+  assert.equal(second.summary.dependencyProvenance.lockfile.sha256, provenance.lockfile.sha256);
+});
+
+test('the dependency provenance of a fresh snapshot holds on the host it was frozen from', async (t) => {
+  if (!gitAvailable) return t.skip('git history is not available in this checkout');
+  const installed = await stat(join(REPOSITORY_ROOT, 'packages/core/node_modules')).then((info) => info.isDirectory(), () => false);
+  if (!installed) return t.skip('the host dependency cache is not installed in this checkout');
+  const scratch = await scratchDirectory(t);
+  const frozen = await freezeSnapshot({ outDir: join(scratch, 'snapshot') });
+  const unpackedRoot = join(scratch, 'work');
+  for (const pkg of frozen.packages) await extractTar(pkg.archiveBuffer, unpackedRoot);
+  const record = await verifyDependencyProvenance({
+    manifest: frozen.manifest,
+    repositoryRoot: REPOSITORY_ROOT,
+    unpackedRoot,
+    scope: 'full',
+    armRoot: 'benchmarks/apps/arm-b',
+  });
+  assert.equal(record.status, DEPENDENCY_PROVENANCE_VERIFIED);
+  assert.deepEqual(record.problems, []);
+  assert.equal(record.lockfile.matches, true);
+  assert.equal(record.packageManager.matches, true);
+  assert.deepEqual(record.declarations.map((entry) => entry.status), ['match', 'match']);
+  assert.deepEqual(record.nodeModules.map((entry) => entry.present), [true, true, true]);
+  assert.ok(record.nodeModules.every((entry) => entry.missing.length === 0));
+});
+
+test('a matching provenance verifies and only covers what the scope resolves', async (t) => {
+  const fixture = await provenanceFixture(t);
+  const record = await checkProvenance(fixture);
+  assert.equal(record.status, DEPENDENCY_PROVENANCE_VERIFIED);
+  assert.deepEqual(record.problems, []);
+  assert.equal(record.nodeModulesRequired, true);
+  assert.equal(record.lockfile.actualSha256, sha256(fixture.lockfileBytes));
+  assert.deepEqual(record.declarations.map((entry) => entry.status), ['match', 'match']);
+  assert.deepEqual(record.nodeModules.map((entry) => entry.subject), [
+    'module @orangecode/core',
+    'module @orangecode/orangeview',
+    'arm benchmarks/apps/arm-b frontend',
+  ]);
+  // workspace: siblings and file: targets are frozen, never taken from the host.
+  assert.deepEqual(record.nodeModules[1].declared, ['zod']);
+  assert.deepEqual(
+    hostedDependencyNames({
+      dependencies: { a: '1.0.0', b: 'workspace:*', c: 'file:../x', d: 'link:../y' },
+    }, ['dependencies', 'devDependencies']),
+    ['a'],
+  );
+  assert.deepEqual(
+    hostedDependencyNames({ dependencies: { vue: '3.5.42' }, devDependencies: { vite: '8.0.16' } }, FRONTEND_DEPENDENCY_SECTIONS),
+    ['vite', 'vue'],
+  );
+  // The backend scope resolves no node dependency, so it checks none.
+  const backend = await checkProvenance(fixture, { scope: 'backend' });
+  assert.equal(backend.status, DEPENDENCY_PROVENANCE_VERIFIED);
+  assert.deepEqual(backend.nodeModules, []);
+  assert.equal(backend.nodeModulesRequired, false);
+});
+
+test('a host lockfile that drifted from the frozen hash is refused', async (t) => {
+  const fixture = await provenanceFixture(t);
+  await writeFile(join(fixture.repositoryRoot, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n# host drift\n');
+  await assert.rejects(
+    () => checkProvenance(fixture),
+    (error) => error instanceof RefusalError
+      && /pnpm-lock\.yaml is [0-9a-f]{64} but the snapshot was frozen against/.test(error.message)
+      && error.details.dependencyProvenance.status === DEPENDENCY_PROVENANCE_MISMATCH
+      && error.details.dependencyProvenance.lockfile.matches === false
+      && error.details.dependencyProvenance.lockfile.expectedSha256 === fixture.provenance.lockfile.sha256,
+  );
+  // A host without the lockfile at all cannot be compared and is refused as well.
+  await rm(join(fixture.repositoryRoot, 'pnpm-lock.yaml'), { force: true });
+  await assert.rejects(() => checkProvenance(fixture), /has no pnpm-lock\.yaml/);
+});
+
+test('a host package manager that moved away from the frozen one is refused', async (t) => {
+  const fixture = await provenanceFixture(t);
+  await writeFile(
+    join(fixture.repositoryRoot, 'package.json'),
+    JSON.stringify({ name: 'ocf', packageManager: 'pnpm@11.0.0' }),
+  );
+  await assert.rejects(
+    () => checkProvenance(fixture),
+    (error) => error instanceof RefusalError
+      && /the host pins pnpm@11\.0\.0 but the snapshot recorded pnpm@10\.32\.1/.test(error.message)
+      && error.details.dependencyProvenance.packageManager.matches === false,
+  );
+});
+
+test('dependency declarations that changed after the freeze are refused', async (t) => {
+  const fixture = await provenanceFixture(t);
+  await writeFile(
+    join(fixture.unpackedRoot, 'packages/core/package.json'),
+    JSON.stringify({ name: '@orangecode/core', dependencies: { ajv: '9.9.9' } }),
+  );
+  await assert.rejects(
+    () => checkProvenance(fixture),
+    (error) => error instanceof RefusalError
+      && /the dependency declarations of packages\/core changed after the freeze/.test(error.message)
+      && /is not the file the manifest recorded/.test(error.message)
+      && error.details.dependencyProvenance.declarations[0].status === DEPENDENCY_PROVENANCE_MISMATCH,
+  );
+  // A frozen node module the provenance never attested is unattributed, not exempt.
+  const fixture2 = await provenanceFixture(t);
+  fixture2.manifest = {
+    ...fixture2.manifest,
+    dependencyProvenance: createDependencyProvenance({
+      lockfileBytes: fixture2.lockfileBytes,
+      rootPackageJsonBytes: fixture2.rootPackageBytes,
+      declarations: [{ module: '@orangecode/core', root: 'packages/core', packageJsonBytes: fixture2.corePackageBytes }],
+    }),
+  };
+  await assert.rejects(
+    () => checkProvenance(fixture2),
+    /freezes the node module packages\/orangeview without a dependency declaration record/,
+  );
+});
+
+test('missing node_modules fail the provenance check closed', async (t) => {
+  const fixture = await provenanceFixture(t);
+  await rm(join(fixture.repositoryRoot, 'packages/core/node_modules'), { recursive: true, force: true });
+  await assert.rejects(
+    () => checkProvenance(fixture),
+    (error) => error instanceof RefusalError
+      && /the host has no installed dependencies for packages\/core/.test(error.message)
+      && error.details.dependencyProvenance.nodeModules[0].present === false
+      && error.details.dependencyProvenance.nodeModules[0].missing.includes('ajv'),
+  );
+  // A directory that exists but lost one dependency is incomplete, not installed.
+  const partial = await provenanceFixture(t);
+  await rm(join(partial.repositoryRoot, 'packages/orangeview/node_modules/zod'), { recursive: true, force: true });
+  await assert.rejects(
+    () => checkProvenance(partial),
+    (error) => error instanceof RefusalError
+      && /the host dependencies of packages\/orangeview are incomplete: zod/.test(error.message),
+  );
+  // The frontend build of the full scope needs its installed toolchain too.
+  const frontend = await provenanceFixture(t);
+  await rm(join(frontend.repositoryRoot, frontend.armRoot, 'frontend/node_modules'), { recursive: true, force: true });
+  await assert.rejects(
+    () => checkProvenance(frontend),
+    (error) => error instanceof RefusalError
+      && /the host has no installed frontend dependencies for benchmarks\/apps\/arm-b/.test(error.message),
+  );
+  // The backend scope resolves no node dependency, so the same host still verifies.
+  assert.equal((await checkProvenance(frontend, { scope: 'backend' })).status, DEPENDENCY_PROVENANCE_VERIFIED);
+});
+
+test('a legacy snapshot without provenance is recorded as not_recorded', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const fixture = await provenanceFixture(t);
+  // Nothing to compare: an empty host and an empty tree are not evidence of drift.
+  const record = await verifyDependencyProvenance({
+    manifest: { linkedModules: fixture.manifest.linkedModules },
+    repositoryRoot: join(scratch, 'empty-host'),
+    unpackedRoot: join(scratch, 'empty-tree'),
+    scope: 'full',
+    armRoot: fixture.armRoot,
+  });
+  assert.equal(record.status, DEPENDENCY_PROVENANCE_UNRECORDED);
+  assert.notEqual(record.status, DEPENDENCY_PROVENANCE_VERIFIED);
+  assert.match(record.reason, /no dependency provenance/);
+  assert.equal(record.lockfile, null);
+  assert.equal(record.packageManager, null);
+  assert.deepEqual(record.declarations, []);
+  assert.deepEqual(record.problems, []);
+
+  // Through the runner: a legacy snapshot still unpacks and verifies its hashes, and the
+  // record says plainly that its dependencies were never pinned.
+  const legacy = await writeSnapshot(scratch, {
+    files: [{ path: 'backend/cmd/server/main.go', data: 'package main\n' }],
+  });
+  assert.equal(legacy.manifest.dependencyProvenance, undefined);
+  verifyManifest(legacy.manifest);
+  const emptyBin = join(scratch, 'bin');
+  await mkdir(emptyBin, { recursive: true });
+  const originalPath = process.env.PATH;
+  process.env.PATH = emptyBin;
+  try {
+    const result = await runAcceptance({
+      manifest: legacy.manifestPath,
+      arm: 'B',
+      out: join(scratch, 'evidence'),
+      scope: 'full',
+    });
+    assert.equal(result.exitCode, 3);
+    assert.equal(result.acceptance.dependencyProvenance.status, DEPENDENCY_PROVENANCE_UNRECORDED);
+    assert.match(result.acceptance.dependencyProvenance.reason, /no dependency provenance/);
+    // The run is refused for its toolchain, not for a dependency it never checked.
+    assert.match(result.acceptance.refusal.message, /required tools are unavailable/);
+    assert.ok(result.acceptance.limits.some((limit) => /records no dependency provenance/.test(limit)));
+    assert.equal(result.acceptance.formal, false);
+    assert.equal(result.acceptance.independentReview, 'not_performed');
+  } finally {
+    process.env.PATH = originalPath;
+  }
+});
+
+test('a refused provenance still reaches the acceptance record', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const files = [{ path: 'backend/cmd/server/main.go', data: 'package main\n' }];
+  const root = 'benchmarks/apps/arm-b';
+  const entries = files.map((file) => ({
+    path: root + '/' + file.path,
+    data: Buffer.from(file.data, 'utf8'),
+    mode: 0o644,
+  }));
+  const archive = createTar(entries);
+  const records = entries.map((entry) => ({
+    path: entry.path,
+    bytes: entry.data.length,
+    mode: '100644',
+    sha256: sha256(entry.data),
+  }));
+  const packageJsonBytes = Buffer.from(JSON.stringify({ name: '@orangecode/core' }), 'utf8');
+  const moduleArchive = createTar([
+    { path: 'packages/core/package.json', data: packageJsonBytes, mode: 0o644 },
+  ]);
+  const packages = [
+    {
+      kind: 'arm',
+      label: 'B',
+      root,
+      archiveName: 'arm-b.tar',
+      files: records,
+      excluded: [],
+      totalBytes: records.reduce((sum, file) => sum + file.bytes, 0),
+      archiveSha256: sha256(archive),
+      archiveBytes: archive.length,
+      contentSha256: contentDigest(records),
+    },
+    {
+      kind: 'linked',
+      module: '@orangecode/core',
+      root: 'packages/core',
+      archiveName: 'linked-core.tar',
+      files: [{ path: 'packages/core/package.json', bytes: packageJsonBytes.length, mode: '100644', sha256: sha256(packageJsonBytes) }],
+      excluded: [],
+      totalBytes: packageJsonBytes.length,
+      archiveSha256: sha256(moduleArchive),
+      archiveBytes: moduleArchive.length,
+      contentSha256: contentDigest([
+        { path: 'packages/core/package.json', bytes: packageJsonBytes.length, mode: '100644', sha256: sha256(packageJsonBytes) },
+      ]),
+    },
+  ];
+  const provenance = createDependencyProvenance({
+    lockfileBytes: Buffer.from('lockfileVersion: 9.0\n', 'utf8'),
+    rootPackageJsonBytes: Buffer.from(JSON.stringify({ packageManager: 'pnpm@10.32.1' }), 'utf8'),
+    declarations: [{ module: '@orangecode/core', root: 'packages/core', packageJsonBytes }],
+  });
+  const manifest = createManifest({ sourceCommit: COMMIT, sourceRef: 'HEAD', packages, dependencyProvenance: provenance });
+  await mkdir(scratch, { recursive: true });
+  await writeFile(join(scratch, 'arm-b.tar'), archive);
+  await writeFile(join(scratch, 'linked-core.tar'), moduleArchive);
+  const manifestPath = join(scratch, 'manifest.json');
+  await writeFile(manifestPath, serializeManifest(manifest));
+
+  const result = await runAcceptance({ manifest: manifestPath, arm: 'B', out: join(scratch, 'evidence'), scope: 'full' });
+  assert.equal(result.exitCode, 3);
+  assert.equal(result.acceptance.status, 'refused');
+  // This host has no matching lockfile at the frozen hash, so the run is refused on it.
+  assert.match(result.acceptance.refusal.message, /dependency provenance does not hold on this host/);
+  const recorded = result.acceptance.dependencyProvenance;
+  assert.equal(recorded.status, DEPENDENCY_PROVENANCE_MISMATCH);
+  assert.equal(recorded.lockfile.matches, false);
+  assert.ok(recorded.problems.length > 0);
+  assert.ok(result.acceptance.refusal.details.dependencyProvenance);
+  assert.equal(result.acceptance.formal, false);
+  assert.equal(result.acceptance.independentReview, 'not_performed');
+  // Nothing was built: a refused provenance never reaches the build stage.
+  assert.equal(result.acceptance.suite, null);
+  assert.equal(result.acceptance.environment, null);
+  assert.equal(await stat(join(scratch, 'evidence', 'backend-build.log')).then(() => true, () => false), false);
 });

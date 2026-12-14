@@ -3,6 +3,12 @@
 // package: one ustar archive per arm (plus the local modules the arm builds against)
 // and a manifest that records every file hash and every package hash.
 //
+// The manifest also records dependency provenance: the sha256 and byte length of the root
+// pnpm-lock.yaml, the package manager version pinned by the root package.json, and a digest
+// of every frozen linked module's dependency declarations. node_modules itself is never
+// frozen, so the record states plainly which half of a build the snapshot pins and which
+// half the host supplies.
+//
 // Determinism rules: entries are sorted by path, tar metadata is fixed (mtime 0,
 // uid/gid 0, empty uname/gname, mode from git), manifest keys are emitted in a fixed
 // order, and neither the archives nor the manifest contain a timestamp, host name or
@@ -23,6 +29,21 @@ export const SNAPSHOT_KIND = 'ocf-cms-arm-snapshot';
 export const MANIFEST_FILE_NAME = 'manifest.json';
 export const TAR_BLOCK_BYTES = 512;
 export const BINARY_SCAN_BYTES = 8192;
+
+/** Dependency provenance: where the dependencies of a frozen tree came from. */
+export const DEPENDENCY_PROVENANCE_VERSION = '1.0';
+export const LOCKFILE_PATH = 'pnpm-lock.yaml';
+export const ROOT_PACKAGE_PATH = 'package.json';
+/** node_modules is never frozen; the host cache supplies the installed trees. */
+export const NODE_MODULES_SOURCE = 'host';
+
+/** The declaration sections that decide what an install resolves, in a fixed order. */
+export const DEPENDENCY_SECTIONS = Object.freeze([
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+]);
 
 /** Arms this toolchain freezes. The address key is the listen variable the app honors. */
 export const ARMS = Object.freeze({
@@ -121,6 +142,222 @@ export function contentDigest(files) {
 export function manifestDigest(manifest) {
   const { manifestSha256: _ignored, ...rest } = manifest;
   return sha256(Buffer.from(JSON.stringify(rest), 'utf8'));
+}
+
+// ---------------------------------------------------- dependency provenance ----
+
+const PACKAGE_MANAGER_PATTERN = /^([a-z][a-z0-9._-]*)@(\S+)$/;
+
+/** Sorted [name, specifier] pairs of one declaration section; a non-object declares nothing. */
+function declarationPairs(section, dependencies) {
+  const entries = dependencies && typeof dependencies === 'object' && !Array.isArray(dependencies)
+    ? dependencies
+    : {};
+  return Object.keys(entries).sort(comparePaths).map((name) => [name, String(entries[name])]);
+}
+
+/**
+ * Digest over the dependency declarations of one package.json. Only the four declaration
+ * sections enter it, each in a fixed order with sorted names, so reordering keys or
+ * reformatting a package.json never reads as drift while any changed specifier does.
+ */
+export function dependencyDeclarationSummary(packageJson) {
+  const lines = [];
+  const sections = {};
+  const workspaceDependencies = [];
+  let total = 0;
+  for (const section of DEPENDENCY_SECTIONS) {
+    const pairs = declarationPairs(section, packageJson?.[section]);
+    sections[section] = pairs.length;
+    total += pairs.length;
+    lines.push(section + '=' + pairs.length);
+    for (const [name, spec] of pairs) {
+      if (spec.startsWith('workspace:')) workspaceDependencies.push(name);
+      lines.push(section + ' ' + name + ' ' + spec);
+    }
+  }
+  return {
+    sha256: sha256(Buffer.from(lines.join('\n') + '\n', 'utf8')),
+    total,
+    sections,
+    workspaceDependencies: [...new Set(workspaceDependencies)].sort(comparePaths),
+  };
+}
+
+/** Reads the package manager a package.json pins, i.e. the tool that produced the lockfile. */
+export function describePackageManager(packageJson) {
+  const field = typeof packageJson?.packageManager === 'string' ? packageJson.packageManager.trim() : '';
+  const match = PACKAGE_MANAGER_PATTERN.exec(field);
+  if (!match) {
+    throw new RefusalError(
+      'the root package.json declares no usable packageManager field: '
+        + JSON.stringify(packageJson?.packageManager ?? null),
+    );
+  }
+  return { field, name: match[1], version: match[2] };
+}
+
+function toBuffer(value) {
+  if (Buffer.isBuffer(value)) return value;
+  return Buffer.from(String(value ?? ''), 'utf8');
+}
+
+/**
+ * Records where the dependencies of a frozen tree come from. Every input is the committed
+ * byte content, never the working tree, so the record describes exactly what was frozen.
+ */
+export function createDependencyProvenance({ lockfileBytes, rootPackageJsonBytes, declarations = [] }) {
+  const lockfile = toBuffer(lockfileBytes);
+  if (lockfile.length === 0) throw new RefusalError('the root lockfile is empty: ' + LOCKFILE_PATH);
+  const rootBytes = toBuffer(rootPackageJsonBytes);
+  let rootPackageJson;
+  try {
+    rootPackageJson = JSON.parse(rootBytes.toString('utf8'));
+  } catch (error) {
+    throw new RefusalError('the root package.json is not readable JSON: ' + error.message);
+  }
+  const records = declarations.map((entry) => {
+    const bytes = toBuffer(entry.packageJsonBytes);
+    let parsed;
+    try {
+      parsed = JSON.parse(bytes.toString('utf8'));
+    } catch (error) {
+      throw new RefusalError('the package.json of ' + entry.root + ' is not readable JSON: ' + error.message);
+    }
+    return {
+      module: entry.module,
+      root: entry.root,
+      packageJson: {
+        path: entry.root + '/package.json',
+        sha256: sha256(bytes),
+        bytes: bytes.length,
+      },
+      declarations: dependencyDeclarationSummary(parsed),
+    };
+  });
+  // Sorting keeps the sealed bytes independent of the order the caller supplies.
+  records.sort((left, right) => comparePaths(left.root, right.root) || comparePaths(left.module, right.module));
+  return {
+    schemaVersion: DEPENDENCY_PROVENANCE_VERSION,
+    nodeModulesSource: NODE_MODULES_SOURCE,
+    lockfile: { path: LOCKFILE_PATH, sha256: sha256(lockfile), bytes: lockfile.length },
+    packageManager: describePackageManager(rootPackageJson),
+    packageManagerSource: { path: ROOT_PACKAGE_PATH, sha256: sha256(rootBytes), bytes: rootBytes.length },
+    declarations: records,
+  };
+}
+
+function verifyProvenancePath(path, label) {
+  if (typeof path !== 'string' || path.length === 0 || path.startsWith('/') || path.includes('\\')) {
+    throw new RefusalError('dependencyProvenance ' + label + ' path is missing or absolute');
+  }
+  for (const segment of path.split('/')) {
+    if (segment === '' || segment === '.' || segment === '..') {
+      throw new RefusalError('dependencyProvenance ' + label + ' path is unsafe: ' + path);
+    }
+  }
+  return path;
+}
+
+function verifyFileDigest(record, label) {
+  if (!record || typeof record !== 'object') throw new RefusalError(label + ' is missing');
+  verifyProvenancePath(record.path, label);
+  if (!DIGEST_PATTERN.test(record.sha256 ?? '')) throw new RefusalError(label + ' sha256 is missing');
+  if (!Number.isSafeInteger(record.bytes) || record.bytes <= 0) throw new RefusalError(label + ' byte length is missing');
+  return record;
+}
+
+/**
+ * Fails closed on a dependency provenance record that is incomplete or names a module the
+ * manifest does not freeze. A manifest without the field stays valid: snapshots frozen
+ * before provenance existed are read as "not recorded", never as verified.
+ */
+export function verifyDependencyProvenanceRecord(provenance, manifest) {
+  if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) {
+    throw new RefusalError('manifest dependencyProvenance is not an object');
+  }
+  if (provenance.schemaVersion !== DEPENDENCY_PROVENANCE_VERSION) {
+    throw new RefusalError('unsupported dependencyProvenance schemaVersion: ' + provenance.schemaVersion);
+  }
+  if (provenance.nodeModulesSource !== NODE_MODULES_SOURCE) {
+    throw new RefusalError(
+      'dependencyProvenance must record that node_modules stays on the host, not '
+        + JSON.stringify(provenance.nodeModulesSource ?? null),
+    );
+  }
+  verifyFileDigest(provenance.lockfile, 'dependencyProvenance lockfile');
+  verifyFileDigest(provenance.packageManagerSource, 'dependencyProvenance packageManagerSource');
+  const manager = provenance.packageManager;
+  if (!manager || typeof manager !== 'object' || Array.isArray(manager)) {
+    throw new RefusalError('dependencyProvenance has no packageManager record');
+  }
+  for (const key of ['field', 'name', 'version']) {
+    if (typeof manager[key] !== 'string' || manager[key] === '') {
+      throw new RefusalError('dependencyProvenance packageManager ' + key + ' is missing');
+    }
+  }
+  if (!Array.isArray(provenance.declarations)) {
+    throw new RefusalError('dependencyProvenance has no declarations list');
+  }
+  const frozenRoots = new Map((manifest?.linkedModules ?? []).map((module) => [module.root, module.module]));
+  const seen = new Set();
+  for (const entry of provenance.declarations) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new RefusalError('dependencyProvenance contains a declaration record that is not an object');
+    }
+    if (typeof entry.module !== 'string' || entry.module === '') {
+      throw new RefusalError('dependencyProvenance declaration has no module identity');
+    }
+    if (typeof entry.root !== 'string' || entry.root === '') {
+      throw new RefusalError('dependencyProvenance declaration has no root');
+    }
+    verifyProvenancePath(entry.root, 'declaration');
+    if (frozenRoots.get(entry.root) !== entry.module) {
+      throw new RefusalError(
+        'dependencyProvenance declares ' + entry.module + ' at ' + entry.root
+          + ' but the manifest freezes ' + (frozenRoots.get(entry.root) ?? 'nothing') + ' there',
+      );
+    }
+    if (seen.has(entry.root)) throw new RefusalError('dependencyProvenance declares ' + entry.root + ' twice');
+    seen.add(entry.root);
+    const packageJson = entry.packageJson;
+    if (!packageJson || typeof packageJson !== 'object' || Array.isArray(packageJson)) {
+      throw new RefusalError('dependencyProvenance declaration for ' + entry.root + ' has no package.json record');
+    }
+    verifyFileDigest(packageJson, 'dependencyProvenance package.json');
+    if (packageJson.path !== entry.root + '/package.json') {
+      throw new RefusalError('dependencyProvenance package.json path does not sit in its module: ' + packageJson.path);
+    }
+    const declarations = entry.declarations;
+    if (!declarations || typeof declarations !== 'object' || Array.isArray(declarations)) {
+      throw new RefusalError('dependencyProvenance declaration for ' + entry.root + ' has no dependency summary');
+    }
+    if (!DIGEST_PATTERN.test(declarations.sha256 ?? '')) {
+      throw new RefusalError('dependencyProvenance declaration for ' + entry.root + ' has no sha256');
+    }
+    if (!Number.isSafeInteger(declarations.total) || declarations.total < 0) {
+      throw new RefusalError('dependencyProvenance declaration for ' + entry.root + ' has no total count');
+    }
+    const sections = declarations.sections;
+    if (!sections || typeof sections !== 'object' || Array.isArray(sections)) {
+      throw new RefusalError('dependencyProvenance declaration for ' + entry.root + ' has no section counts');
+    }
+    let sum = 0;
+    for (const section of DEPENDENCY_SECTIONS) {
+      if (!Number.isSafeInteger(sections[section]) || sections[section] < 0) {
+        throw new RefusalError('dependencyProvenance declaration for ' + entry.root + ' has no ' + section + ' count');
+      }
+      sum += sections[section];
+    }
+    if (sum !== declarations.total) {
+      throw new RefusalError('dependencyProvenance declaration counts of ' + entry.root + ' do not add up');
+    }
+    if (!Array.isArray(declarations.workspaceDependencies)
+      || declarations.workspaceDependencies.some((name) => typeof name !== 'string' || name === '')) {
+      throw new RefusalError('dependencyProvenance declaration for ' + entry.root + ' has no workspaceDependencies list');
+    }
+  }
+  return provenance;
 }
 
 // -------------------------------------------------------------- exclusions ----
@@ -378,7 +615,12 @@ export function serializeManifest(manifest) {
   return JSON.stringify(manifest, null, 2) + '\n';
 }
 
-export function createManifest({ sourceCommit, sourceRef, packages }) {
+/**
+ * Builds the sealed manifest. dependencyProvenance is optional so a manifest can still be
+ * sealed without it (older snapshots and synthetic fixtures); when it is supplied it is
+ * validated here, so a seal can never carry a half-recorded provenance.
+ */
+export function createManifest({ sourceCommit, sourceRef, packages, dependencyProvenance }) {
   if (!COMMIT_PATTERN.test(sourceCommit ?? '')) throw new RefusalError('sourceCommit is not a full git commit id');
   const manifest = {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
@@ -410,6 +652,11 @@ export function createManifest({ sourceCommit, sourceRef, packages }) {
   }
   manifest.arms.sort((left, right) => comparePaths(left.arm, right.arm));
   manifest.linkedModules.sort((left, right) => comparePaths(left.module, right.module));
+  if (dependencyProvenance !== undefined) {
+    // Sealed ahead of the provenance so its cross-checks can see the frozen module list.
+    verifyDependencyProvenanceRecord(dependencyProvenance, manifest);
+    manifest.dependencyProvenance = dependencyProvenance;
+  }
   manifest.manifestSha256 = manifestDigest(manifest);
   return manifest;
 }
@@ -476,6 +723,11 @@ export function verifyManifest(manifest) {
   for (const arm of manifest.arms) verifyPackageRecord(arm, 'arm ' + (arm?.arm ?? '?'));
   if (!Array.isArray(manifest.linkedModules)) throw new RefusalError('manifest has no linkedModules list');
   for (const module of manifest.linkedModules) verifyPackageRecord(module, 'module ' + (module?.module ?? '?'));
+  // A manifest without dependencyProvenance stays valid evidence, but it can only ever be
+  // read as "not recorded": the acceptance runner never turns the absence into a pass.
+  if (manifest.dependencyProvenance !== undefined) {
+    verifyDependencyProvenanceRecord(manifest.dependencyProvenance, manifest);
+  }
   return manifest;
 }
 
@@ -647,9 +899,11 @@ function buildPackage(plan, blobs) {
   }
   if (files.length === 0) throw new RefusalError('no freezable files under ' + plan.root);
   const archiveBuffer = createTar(entries);
+  const moduleKind = plan.kind === 'linked' ? linkedModuleKind(blobs, plan) : undefined;
   return {
     kind: plan.kind,
     label: plan.label,
+    moduleKind,
     module: plan.kind === 'linked' ? moduleIdentityFrom(blobs, plan) : undefined,
     root: plan.root,
     archiveName: plan.archiveName,
@@ -695,12 +949,37 @@ async function assertWritableTarget(target, force) {
   if (!force) throw new UsageError('snapshot output already exists: ' + target + ' (pass --force to replace it)');
 }
 
+/**
+ * Reads the dependency provenance of one commit: the root lockfile, the package.json that
+ * pins the package manager, and the dependency declarations of every frozen node module.
+ */
+async function readDependencyProvenance(commit, packages, blobs) {
+  const rootBlobs = await readCommittedBlobs(commit, [LOCKFILE_PATH, ROOT_PACKAGE_PATH]);
+  const lockfile = rootBlobs.get(LOCKFILE_PATH);
+  if (!lockfile) throw new RefusalError('the frozen commit has no ' + LOCKFILE_PATH + ' to record as dependency provenance');
+  const rootPackage = rootBlobs.get(ROOT_PACKAGE_PATH);
+  if (!rootPackage) throw new RefusalError('the frozen commit has no ' + ROOT_PACKAGE_PATH + ' to record as dependency provenance');
+  const declarations = [];
+  for (const pkg of packages) {
+    if (pkg.kind !== 'linked' || pkg.moduleKind !== 'node') continue;
+    const blob = blobs.get(pkg.root + '/package.json');
+    if (!blob) throw new RefusalError('linked node module has no frozen package.json: ' + pkg.root);
+    declarations.push({ module: pkg.module, root: pkg.root, packageJsonBytes: blob.data });
+  }
+  return createDependencyProvenance({
+    lockfileBytes: lockfile.data,
+    rootPackageJsonBytes: rootPackage.data,
+    declarations,
+  });
+}
+
 export async function freezeSnapshot({ revision = 'HEAD', outDir, force = false } = {}) {
   const commit = await resolveCommit(revision);
   const plans = snapshotPlans();
   const blobs = await readCommittedBlobs(commit, [...new Set(plans.map((plan) => plan.root))]);
   const packages = plans.map((plan) => buildPackage(plan, blobs));
-  const manifest = createManifest({ sourceCommit: commit, sourceRef: revision, packages });
+  const dependencyProvenance = await readDependencyProvenance(commit, packages, blobs);
+  const manifest = createManifest({ sourceCommit: commit, sourceRef: revision, packages, dependencyProvenance });
   const target = resolve(outDir ?? join(REPOSITORY_ROOT, 'benchmarks', 'snapshots', 'cms-' + commit.slice(0, 12)));
   await assertWritableTarget(target, force);
   await mkdir(target, { recursive: true });
@@ -719,6 +998,16 @@ export async function freezeSnapshot({ revision = 'HEAD', outDir, force = false 
       sourceRef: revision,
       manifestSha256: manifest.manifestSha256,
       manifestBytes: Buffer.byteLength(manifestText, 'utf8'),
+      dependencyProvenance: {
+        lockfile: manifest.dependencyProvenance?.lockfile ?? null,
+        packageManager: manifest.dependencyProvenance?.packageManager ?? null,
+        declarations: (manifest.dependencyProvenance?.declarations ?? []).map((entry) => ({
+          module: entry.module,
+          root: entry.root,
+          sha256: entry.declarations.sha256,
+          total: entry.declarations.total,
+        })),
+      },
       arms: manifest.arms.map((arm) => ({
         arm: arm.arm,
         files: arm.files.length,

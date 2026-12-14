@@ -35,6 +35,13 @@
 // dependencies linked in, with every workspace sibling pointing at the frozen copy. A
 // frontend that depends on a workspace path the snapshot does not freeze is refused.
 //
+// Because half of the build therefore comes from the host, the manifest records dependency
+// provenance (root pnpm-lock.yaml hash, pinned package manager, digest of every frozen
+// linked module's dependency declarations) and this runner verifies it after unpacking: a
+// drifted host lockfile, a changed declaration or a missing node_modules tree is refused
+// instead of being used silently. A snapshot frozen before that record existed is reported
+// as dependencyProvenance.status "not_recorded", never as verified.
+//
 // The result is an acceptance.json that always records formal: false and
 // independentReview: "not_performed": this toolchain produces structured evidence for a
 // human reviewer, never a formal sign-off.
@@ -59,6 +66,7 @@ import {
   RefusalError,
   UsageError,
   comparePaths,
+  dependencyDeclarationSummary,
   extractTar,
   listFiles,
   runProcess,
@@ -209,7 +217,8 @@ export const USAGE = [
   '  1  acceptance failed',
   '  2  usage error',
   '  3  refused: missing hash, tampered package, workspace inside the repository,',
-  '     hidden fixtures reachable from the workspace, missing playwright or chromium,',
+  '     hidden fixtures reachable from the workspace, a drifted host lockfile, a changed',
+  '     linked module declaration, missing node_modules, missing playwright or chromium,',
   '     or another integrity guard',
 ].join('\n');
 
@@ -337,6 +346,7 @@ export function buildAcceptance({
   sourceCommit = null,
   manifest = null,
   packageInfo = null,
+  dependencyProvenance = null,
   evaluator = null,
   workspace = null,
   environment = null,
@@ -348,6 +358,17 @@ export function buildAcceptance({
   refusal = null,
   failure = null,
 } = {}) {
+  const provenance = dependencyProvenance ?? {
+    status: DEPENDENCY_PROVENANCE_UNRECORDED,
+    reason: 'this record was built without a dependency provenance check',
+    nodeModulesSource: null,
+    nodeModulesRequired: false,
+    lockfile: null,
+    packageManager: null,
+    declarations: [],
+    nodeModules: [],
+    problems: [],
+  };
   const totals = { passed: suite?.passed ?? 0, failed: suite?.failed ?? 0 };
   for (const task of hidden) {
     totals.passed += task.passed ?? 0;
@@ -373,6 +394,7 @@ export function buildAcceptance({
     sourceCommit,
     manifest,
     package: packageInfo,
+    dependencyProvenance: provenance,
     evaluator,
     workspace,
     environment,
@@ -386,6 +408,10 @@ export function buildAcceptance({
     limits: [
       'This record is structured evidence for a human reviewer; formal independent review was not performed.',
       'formal is always false: a passing run proves the frozen package builds and passes the frozen checks.',
+      'The snapshot never carries node_modules: dependencyProvenance records and checks the host lockfile hash, the pinned package manager, the frozen linked module declarations and the installed dependencies this run resolves.',
+      ...(provenance.status === DEPENDENCY_PROVENANCE_UNRECORDED
+        ? ['This snapshot records no dependency provenance, so the host lockfile and the linked module declarations were not verified against it: the dependencies of this run are not pinned by the snapshot.']
+        : []),
       'The hidden checks are the three preregistered pilot tasks T06, T08 and T15, not a full CMS-13 or a11y review.',
       ...(scope === 'full' || scope === BROWSER_SCOPE
         ? [
@@ -737,6 +763,254 @@ export async function linkFrozenWorkspacePackages({ dependenciesRoot, unpackedRo
     linked.push({ name: identity.name, root: record.root });
   }
   return { linked };
+}
+
+// ---------------------------------------------------- dependency provenance ----
+
+/**
+ * Status of a dependency provenance check. "verified" is only ever written after every
+ * check passed; a snapshot frozen before provenance existed reads "not_recorded", which is
+ * never turned into a pass and never silently treated as a different dependency set.
+ */
+export const DEPENDENCY_PROVENANCE_VERIFIED = 'verified';
+export const DEPENDENCY_PROVENANCE_UNRECORDED = 'not_recorded';
+export const DEPENDENCY_PROVENANCE_MISMATCH = 'mismatch';
+
+/** Sections a linked module resolves at runtime, and the extra ones a frontend build needs. */
+export const MODULE_DEPENDENCY_SECTIONS = Object.freeze(['dependencies']);
+export const FRONTEND_DEPENDENCY_SECTIONS = Object.freeze(['dependencies', 'devDependencies']);
+
+/**
+ * Dependency names an install has to provide from the host. workspace: siblings are frozen
+ * in the snapshot and file:/link: targets are reported separately, so neither is hosted.
+ */
+export function hostedDependencyNames(packageJson, sections = MODULE_DEPENDENCY_SECTIONS) {
+  const names = [];
+  for (const section of sections) {
+    const entries = packageJson?.[section];
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
+    for (const [name, spec] of Object.entries(entries)) {
+      const text = String(spec ?? '');
+      if (text.startsWith('workspace:') || text.startsWith('file:') || text.startsWith('link:')) continue;
+      names.push(name);
+    }
+  }
+  return [...new Set(names)].sort(comparePaths);
+}
+
+async function directoryPresent(path) {
+  const info = await stat(path).catch(() => null);
+  return info !== null && info.isDirectory();
+}
+
+async function absentHostEntries(hostDir, names) {
+  const missing = [];
+  for (const name of names) {
+    if (!(await pathExists(join(hostDir, ...name.split('/'))))) missing.push(name);
+  }
+  return missing;
+}
+
+function posixRelative(root, target) {
+  return relative(root, target).split(sep).join('/');
+}
+
+/**
+ * Verifies, after unpacking, that the dependencies this run resolves are the ones the
+ * snapshot was frozen against: the host lockfile hash, the host package manager, the frozen
+ * package.json declarations of every linked module, and the installed node_modules the run
+ * needs. The snapshot never carries node_modules, so a host that drifted or lost an install
+ * must fail closed here instead of building against different dependencies.
+ *
+ * A manifest without dependencyProvenance (a snapshot frozen before this record existed)
+ * returns status "not_recorded": the reason is written into the acceptance record, the
+ * checks that need a record are not claimed, and the run is not pretended to be verified.
+ */
+export async function verifyDependencyProvenance({
+  manifest,
+  repositoryRoot,
+  unpackedRoot,
+  scope = DEFAULT_SCOPE,
+  armRoot = null,
+} = {}) {
+  const provenance = manifest?.dependencyProvenance ?? null;
+  // The frontend build is the only node dependency consumer; the backend scope resolves none.
+  const nodeModulesRequired = scope !== DEFAULT_SCOPE;
+  const record = {
+    status: DEPENDENCY_PROVENANCE_UNRECORDED,
+    reason: null,
+    nodeModulesSource: provenance?.nodeModulesSource ?? null,
+    nodeModulesRequired,
+    lockfile: null,
+    packageManager: null,
+    declarations: [],
+    nodeModules: [],
+    problems: [],
+  };
+  if (!provenance) {
+    record.reason = 'the manifest records no dependency provenance: the host lockfile, the package manager and the '
+      + 'linked module declarations were never pinned by this snapshot, so no dependency check was performed';
+    return record;
+  }
+  const problems = record.problems;
+
+  // 1. The host lockfile must be byte-identical to the one the snapshot was frozen against.
+  const lockPath = join(repositoryRoot, provenance.lockfile.path);
+  const hostLock = await readFile(lockPath).catch(() => null);
+  const actualLockSha256 = hostLock === null ? null : sha256(hostLock);
+  record.lockfile = {
+    path: provenance.lockfile.path,
+    expectedSha256: provenance.lockfile.sha256,
+    actualSha256: actualLockSha256,
+    matches: actualLockSha256 !== null && actualLockSha256 === provenance.lockfile.sha256,
+  };
+  if (hostLock === null) {
+    problems.push('the host has no ' + provenance.lockfile.path + ' to compare with the frozen hash');
+  } else if (!record.lockfile.matches) {
+    problems.push('the host ' + provenance.lockfile.path + ' is ' + actualLockSha256
+      + ' but the snapshot was frozen against ' + provenance.lockfile.sha256);
+  }
+
+  // 2. The package manager that produced that lockfile must still be the pinned one.
+  const managerBytes = await readFile(join(repositoryRoot, provenance.packageManagerSource.path)).catch(() => null);
+  let hostManager = null;
+  if (managerBytes === null) {
+    problems.push('the host has no ' + provenance.packageManagerSource.path + ' to compare with the frozen package manager');
+  } else {
+    try {
+      const parsed = JSON.parse(managerBytes.toString('utf8'));
+      const field = typeof parsed?.packageManager === 'string' ? parsed.packageManager.trim() : '';
+      const match = /^([a-z][a-z0-9._-]*)@(\S+)$/.exec(field);
+      hostManager = match ? { field, name: match[1], version: match[2] } : { field, name: null, version: null };
+    } catch (error) {
+      problems.push('the host ' + provenance.packageManagerSource.path + ' is not readable JSON: ' + error.message);
+    }
+  }
+  record.packageManager = {
+    expected: provenance.packageManager,
+    actual: hostManager,
+    matches: hostManager !== null
+      && hostManager.name === provenance.packageManager.name
+      && hostManager.version === provenance.packageManager.version,
+  };
+  if (hostManager !== null && !record.packageManager.matches) {
+    problems.push('the host pins ' + (hostManager.field === '' ? 'no package manager' : hostManager.field)
+      + ' but the snapshot recorded ' + provenance.packageManager.field);
+  }
+
+  // 3. Every frozen node module must still declare what the provenance recorded.
+  const frozenNodeModules = [];
+  for (const module of Array.isArray(manifest?.linkedModules) ? manifest.linkedModules : []) {
+    const packageRoot = join(unpackedRoot, module.root);
+    const identity = await readLinkedModuleIdentity(packageRoot);
+    if (identity.kind !== 'node') continue;
+    const bytes = await readFile(join(packageRoot, 'package.json')).catch(() => null);
+    const frozen = { module: identity.name ?? module.module, root: module.root, bytes, packageJson: null };
+    if (bytes !== null) {
+      try {
+        frozen.packageJson = JSON.parse(bytes.toString('utf8'));
+      } catch (error) {
+        problems.push('the frozen ' + module.root + '/package.json is not readable JSON: ' + error.message);
+      }
+    }
+    frozenNodeModules.push(frozen);
+  }
+  const frozenByRoot = new Map(frozenNodeModules.map((entry) => [entry.root, entry]));
+  for (const declaration of provenance.declarations) {
+    const item = {
+      module: declaration.module,
+      root: declaration.root,
+      expectedSha256: declaration.declarations.sha256,
+      actualSha256: null,
+      status: DEPENDENCY_PROVENANCE_MISMATCH,
+    };
+    record.declarations.push(item);
+    const frozen = frozenByRoot.get(declaration.root) ?? null;
+    if (frozen === null) {
+      problems.push('the snapshot declares dependencies for ' + declaration.root + ' but does not freeze it as a node module');
+      continue;
+    }
+    if (frozen.bytes === null || frozen.packageJson === null) {
+      problems.push('the frozen ' + declaration.packageJson.path + ' is missing or unreadable after unpacking');
+      continue;
+    }
+    if (sha256(frozen.bytes) !== declaration.packageJson.sha256
+      || frozen.bytes.length !== declaration.packageJson.bytes) {
+      problems.push('the frozen ' + declaration.packageJson.path + ' is not the file the manifest recorded');
+    }
+    const summary = dependencyDeclarationSummary(frozen.packageJson);
+    item.actualSha256 = summary.sha256;
+    item.status = summary.sha256 === declaration.declarations.sha256 ? 'match' : DEPENDENCY_PROVENANCE_MISMATCH;
+    if (item.status !== 'match') {
+      problems.push('the dependency declarations of ' + declaration.root
+        + ' changed after the freeze (' + summary.sha256 + ' != ' + declaration.declarations.sha256 + ')');
+    }
+  }
+
+  // 4. A frozen node module without a declaration record is unattributed, not exempt.
+  const attested = new Set(provenance.declarations.map((entry) => entry.root));
+  for (const frozen of frozenNodeModules) {
+    if (!attested.has(frozen.root)) {
+      problems.push('the snapshot freezes the node module ' + frozen.root + ' without a dependency declaration record');
+    }
+  }
+
+  // 5. The installed trees this run resolves must exist on the host.
+  if (nodeModulesRequired) {
+    for (const frozen of frozenNodeModules) {
+      const names = hostedDependencyNames(frozen.packageJson, MODULE_DEPENDENCY_SECTIONS);
+      const hostDir = join(repositoryRoot, frozen.root, 'node_modules');
+      const present = await directoryPresent(hostDir);
+      const missing = present ? await absentHostEntries(hostDir, names) : [...names];
+      record.nodeModules.push({
+        path: posixRelative(repositoryRoot, hostDir),
+        subject: 'module ' + frozen.module,
+        declared: names,
+        present,
+        missing,
+      });
+      if (names.length === 0) continue;
+      if (!present) problems.push('the host has no installed dependencies for ' + frozen.root);
+      else if (missing.length > 0) problems.push('the host dependencies of ' + frozen.root + ' are incomplete: ' + missing.join(', '));
+    }
+    if (armRoot !== null) {
+      const bytes = await readFile(join(unpackedRoot, armRoot, 'frontend', 'package.json')).catch(() => null);
+      if (bytes !== null) {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(bytes.toString('utf8'));
+        } catch (error) {
+          problems.push('the frozen ' + armRoot + '/frontend/package.json is not readable JSON: ' + error.message);
+        }
+        if (parsed !== null) {
+          const names = hostedDependencyNames(parsed, FRONTEND_DEPENDENCY_SECTIONS);
+          const hostDir = join(repositoryRoot, armRoot, 'frontend', 'node_modules');
+          const present = await directoryPresent(hostDir);
+          const missing = present ? await absentHostEntries(hostDir, names) : [...names];
+          record.nodeModules.push({
+            path: posixRelative(repositoryRoot, hostDir),
+            subject: 'arm ' + armRoot + ' frontend',
+            declared: names,
+            present,
+            missing,
+          });
+          if (!present) problems.push('the host has no installed frontend dependencies for ' + armRoot);
+          else if (missing.length > 0) {
+            problems.push('the host frontend dependencies of ' + armRoot + ' are incomplete: ' + missing.join(', '));
+          }
+        }
+      }
+    }
+  }
+
+  record.status = problems.length === 0 ? DEPENDENCY_PROVENANCE_VERIFIED : DEPENDENCY_PROVENANCE_MISMATCH;
+  if (problems.length > 0) {
+    throw new RefusalError(
+      'the snapshot dependency provenance does not hold on this host: ' + problems.slice(0, 6).join('; '),
+      { dependencyProvenance: record, problems },
+    );
+  }
+  return record;
 }
 
 function parseEvaluatorOutput(result, label) {
@@ -2091,6 +2365,7 @@ export async function runAcceptance(options) {
     manifestSha256: null,
     manifestSelfSha256: null,
     packageInfo: null,
+    dependencyProvenance: null,
     evaluator: null,
     environment: null,
     suite: null,
@@ -2190,6 +2465,18 @@ export async function runAcceptance(options) {
       })),
       restoredLinkedModules: linked.restored,
     };
+
+    // The snapshot pins source; the host supplies the installed dependencies. Verify that the
+    // two still agree before anything is built, and refuse instead of using a different set.
+    context.stage = 'provenance';
+    context.dependencyProvenance = await verifyDependencyProvenance({
+      manifest,
+      repositoryRoot,
+      unpackedRoot: resolvedTemp,
+      scope,
+      armRoot: ARMS[options.arm].root,
+    });
+    log('arm ' + options.arm + ': dependency provenance ' + context.dependencyProvenance.status);
 
     context.stage = 'environment';
     // Missing docker, go, node, playwright or chromium must fail closed: a scope is never
@@ -2348,8 +2635,11 @@ export async function runAcceptance(options) {
         + ' (' + context.browser.passed + ' passed, ' + context.browser.failed + ' failed)');
     }
   } catch (error) {
-    if (error instanceof RefusalError) refusal = error;
-    else failure = error;
+    if (error instanceof RefusalError) {
+      refusal = error;
+      // A refused provenance check still belongs in the record, with its reason.
+      if (error.details?.dependencyProvenance) context.dependencyProvenance = error.details.dependencyProvenance;
+    } else failure = error;
     log('arm ' + options.arm + ': ' + (refusal ? 'refused at ' : 'failed at ') + context.stage + ': ' + error.message);
   } finally {
     await stopServer(context.server, join(outDir, 'server.log'));
@@ -2375,6 +2665,7 @@ export async function runAcceptance(options) {
       verified: context.manifestSelfSha256 !== null,
     },
     packageInfo: context.packageInfo,
+    dependencyProvenance: context.dependencyProvenance,
     evaluator: context.evaluator,
     workspace: context.workspace,
     environment: context.environment,
@@ -2412,6 +2703,7 @@ export async function main(argv = process.argv.slice(2)) {
       arm: acceptance.arm,
       sourceCommit: acceptance.sourceCommit,
       totals: acceptance.totals,
+      dependencyProvenance: acceptance.dependencyProvenance.status,
       full: acceptance.full
         ? {
           status: acceptance.full.status,

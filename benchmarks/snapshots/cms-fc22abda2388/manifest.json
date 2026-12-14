@@ -1,0 +1,1450 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "ocf-cms-arm-snapshot",
+  "generator": "benchmarks/evaluator/freeze.mjs",
+  "sourceCommit": "fc22abda23881d1e939032eb09a78925ccb3218c",
+  "sourceRef": "HEAD",
+  "exclusions": {
+    "directories": [
+      "node_modules",
+      ".ocf",
+      "dist",
+      "build",
+      "coverage",
+      "vendor",
+      ".git",
+      ".cache",
+      ".turbo",
+      "tmp"
+    ],
+    "binarySuffixes": [
+      ".exe",
+      ".dll",
+      ".dylib",
+      ".so",
+      ".a",
+      ".o",
+      ".obj",
+      ".bin",
+      ".class",
+      ".jar",
+      ".war",
+      ".wasm",
+      ".zip",
+      ".gz",
+      ".tgz",
+      ".tar",
+      ".7z",
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".gif",
+      ".ico",
+      ".webp",
+      ".woff",
+      ".woff2",
+      ".ttf",
+      ".otf",
+      ".pdf",
+      ".mp4",
+      ".mov",
+      ".sqlite",
+      ".db"
+    ],
+    "binaryScanBytes": 8192
+  },
+  "arms": [
+    {
+      "arm": "B",
+      "root": "benchmarks/apps/arm-b",
+      "archive": {
+        "path": "arm-b.tar",
+        "sha256": "48b6249398ced629393ec66e78e68b06132dae131977082f70e7a57afb7ed7e9",
+        "bytes": 334336
+      },
+      "content": {
+        "sha256": "e2f57d75f5ebf1dc2af19aea322712f25c0e9752cf76c45cbd9fdfd08c6b6f3c",
+        "files": 67,
+        "bytes": 282392
+      },
+      "files": [
+        {
+          "path": "benchmarks/apps/arm-b/README.md",
+          "bytes": 10848,
+          "mode": "100644",
+          "sha256": "36e9af8570a6e31becc0d645368d4ceff910920edac27af842a210ac4745aaa5"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/.gitignore",
+          "bytes": 13,
+          "mode": "100644",
+          "sha256": "294509bec067d7d9e20f2a013c223d0354a30806686f3a804c9b54022280ec72"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/cmd/server/main.go",
+          "bytes": 3014,
+          "mode": "100644",
+          "sha256": "1fb956ace49c1bb9993f153a8fbd52359e70acf7acc10ef7e3b94410d5e24bbd"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/go.mod",
+          "bytes": 1791,
+          "mode": "100644",
+          "sha256": "b83455a3851b31b4e159c2966e8bbb013ac2096bbea637ef85e9b6f12635ba45"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/go.sum",
+          "bytes": 10217,
+          "mode": "100644",
+          "sha256": "31abb0f94ae34286d85b6c6c1b5a1d9436c99c4d45acc19976294e3a7a75c078"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/articles.go",
+          "bytes": 12586,
+          "mode": "100644",
+          "sha256": "81489005e0def0a64abad177c029b2b74354c5d300fe017e614f2dfcd7ce794b"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/audit.go",
+          "bytes": 736,
+          "mode": "100644",
+          "sha256": "00305c4c17fb5447615768478144ffb7c47d2f815f088fbcf6c7878395f5e04c"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/auth.go",
+          "bytes": 7826,
+          "mode": "100644",
+          "sha256": "0ad5c965deb8c8583192ae27eb2ab0a02765b7633c2a2afc879fd915ff2d5b6e"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/categories.go",
+          "bytes": 4000,
+          "mode": "100644",
+          "sha256": "185afb1b257c0523f24c3e4e80b98bd6c6c1b6033431b977a0032ea9df1586a2"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/health_test.go",
+          "bytes": 5626,
+          "mode": "100644",
+          "sha256": "bceba95bf54f3b010d75fa0c7febb5a99b4e2e7311e2ec4d7b75bb62b261db6a"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/middleware.go",
+          "bytes": 2255,
+          "mode": "100644",
+          "sha256": "d94e4c2c76308ef3ba9cd7ce9b1ba1af0c5b09a506a72f4f8d7012c53d82cfbc"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/public.go",
+          "bytes": 1888,
+          "mode": "100644",
+          "sha256": "2e47bbbaca202c6b7f40839d01644d365a2b53e25e876c4bb7aae8d6694f19e6"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/respond.go",
+          "bytes": 7828,
+          "mode": "100644",
+          "sha256": "f7bc55f4e4f55582d84aed16619dcc17b84fdd1019aba5cdc3fdde4c8a0adfdf"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/router.go",
+          "bytes": 5086,
+          "mode": "100644",
+          "sha256": "d35ce268ba8554e394701ceb425b33d4d855ddeac79b7be9f288028fb663b4f3"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/router_test.go",
+          "bytes": 7759,
+          "mode": "100644",
+          "sha256": "d75d87d58fdf4c8ba2e8cfd3d02f15458ad5e0d3e46a94839ba716e119173faa"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/server.go",
+          "bytes": 2268,
+          "mode": "100644",
+          "sha256": "d26fbc4b6ed1e0396cbe7a21cb8f96a63a3088453d517f4037f95379713e77d3"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/users.go",
+          "bytes": 3956,
+          "mode": "100644",
+          "sha256": "f1f80c56bacea44a6f5366cf36167652e2c958d18d8939e5cde9f56c53132e62"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/validate.go",
+          "bytes": 6745,
+          "mode": "100644",
+          "sha256": "7bccfa8010e8eccc335148ab21cde5c0ddefa9cf3628c056dcd1f1b0ee680108"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/api/validate_test.go",
+          "bytes": 11201,
+          "mode": "100644",
+          "sha256": "27d9b4b87a03f8befb60b1c46e02ac66f4f3993da9c44abb3e160a164ed3ba1a"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/auth/hash.go",
+          "bytes": 3048,
+          "mode": "100644",
+          "sha256": "909c4e4d5442d32884873133cf4abf50ba7168692ca577c530fd28771e553c60"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/auth/hash_test.go",
+          "bytes": 1811,
+          "mode": "100644",
+          "sha256": "dfdaf98c0d6497de1a21da65db00dc42bbf3dcd4ea50c5af2b523426ca259f74"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/auth/token.go",
+          "bytes": 768,
+          "mode": "100644",
+          "sha256": "f754d81801260d2e0f1cd644c03f255412860de78f5afc61383759725fff00a5"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/auth/token_test.go",
+          "bytes": 1157,
+          "mode": "100644",
+          "sha256": "0d11b3bc5291a93bb0692b66f58c4862ca987d9bffcb079f737d5774eae7c984"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/config/config.go",
+          "bytes": 2055,
+          "mode": "100644",
+          "sha256": "961bdfffd8547abee7af640b4e6c7f9584e578cc12181c895fb81a4086d01153"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/config/config_test.go",
+          "bytes": 1903,
+          "mode": "100644",
+          "sha256": "7d4a8c251e9a7a81cd1ba97f473d06b08f79da42ed19ae05c2b286ec6102901a"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/domain/models.go",
+          "bytes": 4808,
+          "mode": "100644",
+          "sha256": "14f67e915240c94f40c3b0f8a03e65eb69918b463dcefa6584884f4d4a618cd7"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/domain/models_test.go",
+          "bytes": 3208,
+          "mode": "100644",
+          "sha256": "0fcdf4ba51e9275b22667090769b2e37e71fcdeac59f2aeab40be70221f56e55"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/httpx/escape_test.go",
+          "bytes": 609,
+          "mode": "100644",
+          "sha256": "dfcd2224152254eccf1df50b0bdb27a6075c54cb24ed7f4fb99dac9b840a0c3d"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/httpx/problem.go",
+          "bytes": 5019,
+          "mode": "100644",
+          "sha256": "68b7d8dd6a92b12c6a3e2dc64f2072db401bb0d79e7e7629c0f9ec629e9fed4c"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/httpx/problem_test.go",
+          "bytes": 4309,
+          "mode": "100644",
+          "sha256": "5212df45e71a78bb9a73271226a1c2ceaa842cfcbec7884f929484eb4d41d884"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/httpx/time.go",
+          "bytes": 749,
+          "mode": "100644",
+          "sha256": "3d8cf5c22bfdcf9e0d606b65bb8fe0c3714348e4af6eb2718f6ef68a06b3c81e"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/articles.go",
+          "bytes": 15736,
+          "mode": "100644",
+          "sha256": "66e94e2bab6f846c9e0c2aa7aa4f66831cd53514304addd0fa48894ed65eb5ae"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/audit.go",
+          "bytes": 2020,
+          "mode": "100644",
+          "sha256": "08ea3f7669ad6d1c6c5e1a4b25b50536bb31f9fc743578923b25c5dfb29eb35b"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/categories.go",
+          "bytes": 4069,
+          "mode": "100644",
+          "sha256": "86549fd27f50f0f96cf8be650fb4e480ffa1fce42a0cfecb3345e64696cddaf3"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/ids.go",
+          "bytes": 455,
+          "mode": "100644",
+          "sha256": "91de4d8cfff4eb3e15ad1dd0f03b5bc054b2a1cad7ef260c351ffb1dedc21b43"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/seed.go",
+          "bytes": 6255,
+          "mode": "100644",
+          "sha256": "c10fed3bd3684827e35b8798bb83f65043f6c00fbf0fb2e83f7f5cf08c3d13a1"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/sessions.go",
+          "bytes": 2011,
+          "mode": "100644",
+          "sha256": "3344fe6b03bf3633d3616a66ffba518a3ff6853980cec5fac65eae00568e22dd"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/store.go",
+          "bytes": 6312,
+          "mode": "100644",
+          "sha256": "a5a4a51b9f2699bb90774849e6f3af2fc9d6c091d2c7d3ae3251c6a4ad9abf2a"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/store_integration_test.go",
+          "bytes": 6533,
+          "mode": "100644",
+          "sha256": "c4a43456f4ac3fdce72a38284b9b3158c12b9d355740f6ab801a6f1cf52dcee3"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/backend/internal/store/users.go",
+          "bytes": 5062,
+          "mode": "100644",
+          "sha256": "12117c0a41f812bb55a88a5319fac762ed4adbfb915dac78c949bce7d751a65b"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/.gitignore",
+          "bytes": 34,
+          "mode": "100644",
+          "sha256": "61022f949eb49fe0ee5b774835be844845b3d71d9001f676d9ac82bd433e49a7"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/index.html",
+          "bytes": 302,
+          "mode": "100644",
+          "sha256": "2561be1fa0f5335ef8ffe3e461ad409ba9159708e079085f4fbc866eb1c67318"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/package.json",
+          "bytes": 539,
+          "mode": "100644",
+          "sha256": "55e042e6dea9d96c113e6dcd60518112de573e69d528f722e7b651f7a8687ed0"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/pnpm-lock.yaml",
+          "bytes": 37357,
+          "mode": "100644",
+          "sha256": "d902d9a94b0f6dc343fe77bbbd952ca24c290c380bcc40b28c61ac53c55c8ecd"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/App.vue",
+          "bytes": 1634,
+          "mode": "100644",
+          "sha256": "9a8a979f8814129fe3637943682653680e0380a5b39444ed1b651904e899aa6f"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/api/client.ts",
+          "bytes": 3339,
+          "mode": "100644",
+          "sha256": "01eedf107e373d721d2905e51132492ea62d23b8b3b3ce0831bfb202c809be17"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/api/endpoints.ts",
+          "bytes": 4490,
+          "mode": "100644",
+          "sha256": "e0b6f09050846e458ca003bd7258e74c0f9a713703fd19c9b60c87e5636e3ba2"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/api/errors.ts",
+          "bytes": 500,
+          "mode": "100644",
+          "sha256": "17dec3056649f7073dffea95b16c25f8c0ffbf46d4c271e875a58496caff1420"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/api/schemas.ts",
+          "bytes": 2119,
+          "mode": "100644",
+          "sha256": "55b46ec633a9d4d6c92bc8eb2beb335deec62d57fa3f954c95be44c5bccef56b"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/main.ts",
+          "bytes": 382,
+          "mode": "100644",
+          "sha256": "ec52b6ad579dfa6e6bae1180e2d397ce3fd06ef35b023b810237a740bc0dd23c"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/query.ts",
+          "bytes": 637,
+          "mode": "100644",
+          "sha256": "e08027a2da3be4bae286d1393558a2083a194e4a08e83bedafd3038a138bbe63"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/router/index.ts",
+          "bytes": 2396,
+          "mode": "100644",
+          "sha256": "d8a624fa81c152f3fa954716f4664d37ba6049395ca24158f0268eb6d5a37365"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/stores/session.ts",
+          "bytes": 1219,
+          "mode": "100644",
+          "sha256": "0ea89a5878303649cb4267145de80c0098381b572c1f39563733a5f9953b34eb"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/styles.css",
+          "bytes": 3218,
+          "mode": "100644",
+          "sha256": "4a57fbec4b82490adf2e89475784b208752503ed784e30da4d94fcbd0f239081"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/AdminArticleEditorView.vue",
+          "bytes": 9922,
+          "mode": "100644",
+          "sha256": "f2fc31f0936d8bcf6af7c9287ca8d4622a2c4aa94d47cde141a2ef32606729f7"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/AdminArticlesView.vue",
+          "bytes": 4789,
+          "mode": "100644",
+          "sha256": "fc4e2acfbe3f0ec7870621a3ad9b1bcfa3bfe851ef478e6bae93a38dc087c8ae"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/AdminAuditView.vue",
+          "bytes": 2348,
+          "mode": "100644",
+          "sha256": "2433b809d8068ec8c9165ed847872e4c5974cf77a61a759d1dad03208974ab58"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/AdminCategoriesView.vue",
+          "bytes": 5743,
+          "mode": "100644",
+          "sha256": "d792116d431eb5ff7ed22d990163a8b1b955671bbdbaa2c5f2371c018a0cbed9"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/AdminUsersView.vue",
+          "bytes": 5122,
+          "mode": "100644",
+          "sha256": "27128eca0c304f5ce6e8e84f980db2683bf7d7388a935977d966b1e8afe8284e"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/DashboardView.vue",
+          "bytes": 2011,
+          "mode": "100644",
+          "sha256": "de45574f742f85bd41edaacc5504d705cb7716b921c8856da8ee29c52c49c95b"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/LoginView.vue",
+          "bytes": 3427,
+          "mode": "100644",
+          "sha256": "8bd9ddf2968ebd735a09a5028465c78c0b58b62b48f3a02098378125b9cfab42"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/NotFoundView.vue",
+          "bytes": 390,
+          "mode": "100644",
+          "sha256": "a5d81dd03c4cfc1573be5048fac9b4d00bc38f80c0dabbb1316f26653887d1cf"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/PublicDetailView.vue",
+          "bytes": 2010,
+          "mode": "100644",
+          "sha256": "6dc86cca32dd5bcb7cdf0a11d59642cb9c80e9de42ad3f786bc6738486e7f54f"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/views/PublicListView.vue",
+          "bytes": 3716,
+          "mode": "100644",
+          "sha256": "a726940f3e511c1980da4d03555a697a53fa639cef3d58d7aaf7c64d2b6235b2"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/src/vite-env.d.ts",
+          "bytes": 38,
+          "mode": "100644",
+          "sha256": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/tsconfig.json",
+          "bytes": 651,
+          "mode": "100644",
+          "sha256": "f2729283c9913b259630296c90af942422b97344451ec64ca3710e29c869b36b"
+        },
+        {
+          "path": "benchmarks/apps/arm-b/frontend/vite.config.ts",
+          "bytes": 519,
+          "mode": "100644",
+          "sha256": "8cd97e1f4afe96775069bef2b4c06466f31856fa3712d257607e556e99cd4f1c"
+        }
+      ],
+      "excluded": []
+    },
+    {
+      "arm": "E",
+      "root": "benchmarks/apps/arm-e",
+      "archive": {
+        "path": "arm-e.tar",
+        "sha256": "b8e3ec7f171ceb6cc0a2270b47eaad5ea33df6f745581a633355a0ea359181c1",
+        "bytes": 413696
+      },
+      "content": {
+        "sha256": "3c881e7301d893f2089e09421c040c07fa9750cda76edb663cd612e68460241a",
+        "files": 71,
+        "bytes": 357912
+      },
+      "files": [
+        {
+          "path": "benchmarks/apps/arm-e/.gitignore",
+          "bytes": 15,
+          "mode": "100644",
+          "sha256": "824c717ceb9fb87dcb22ffcb1731914e281e428899b60bbe9d69a9436b978f3d"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/README.md",
+          "bytes": 7028,
+          "mode": "100644",
+          "sha256": "45e4aacbb1ca23fac1813d925fea3aacce5b0f294d997be4c71db10ea2567046"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/api/openapi.json",
+          "bytes": 100615,
+          "mode": "100644",
+          "sha256": "47da3b3c3d4b9d3d4977fa6e5cd539c30a0a605ac0478731dd2229110e6cf3bf"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/cmd/server/main.go",
+          "bytes": 2908,
+          "mode": "100644",
+          "sha256": "d116acbf3461badfb3070360bf2d66b245601f301263af3719e64933cc07fa94"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/go.mod",
+          "bytes": 542,
+          "mode": "100644",
+          "sha256": "3fc8d096ca81879552063097dec07f5b6bd0833a2f70f8ce8800af35104a3503"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/go.sum",
+          "bytes": 2613,
+          "mode": "100644",
+          "sha256": "81ebc50ceed28000e75b2f222a2cc589205fb29cb1a698f57d29b427b9d128d0"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/articles/articles.go",
+          "bytes": 24285,
+          "mode": "100644",
+          "sha256": "a76f308ad61a16c8778322c9d514cf3b8342e071898c31635b646965949cbeb8"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/articles/feature.json",
+          "bytes": 2012,
+          "mode": "100644",
+          "sha256": "826d473c40b02a0907be415baae6fee52359058e657fe6a61ac1fef896a07bce"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/articles/workflow_test.go",
+          "bytes": 3559,
+          "mode": "100644",
+          "sha256": "c4ea54a8f22998f0400997970e888af7c8ecc4e39f7d4dd22cf095727e27d710"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/audit/audit.go",
+          "bytes": 2886,
+          "mode": "100644",
+          "sha256": "c43f751f6a63350e454985076abd060e9fc01c15d26e188b16aba73d6d40527a"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/auth/auth.go",
+          "bytes": 6080,
+          "mode": "100644",
+          "sha256": "c0c419d0bc12bcd03fc9875f4d70b7a3087357f254dae8a004429a69e243ff6b"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/auth/auth_test.go",
+          "bytes": 2645,
+          "mode": "100644",
+          "sha256": "c6c0fa6dafb80cb4442098ad6b14710f5172d109a7d91d4b4192bc9e3d168ad6"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/auth/feature.json",
+          "bytes": 1284,
+          "mode": "100644",
+          "sha256": "2d0bdabace9ca5f581da000dbea6fc398f592bd3f2db36bab7a6fa0699e2621f"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/auth/origin_test.go",
+          "bytes": 1494,
+          "mode": "100644",
+          "sha256": "bd03366caeb6c5e399a19c611e8d4620e63275552de111cfb76b34ca6ef83910"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/categories/categories.go",
+          "bytes": 8419,
+          "mode": "100644",
+          "sha256": "a0e6952daf82bbaff98339c2a5f53cb88fd5ea7da0fc393a54dc40c448a8e398"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/categories/feature.json",
+          "bytes": 1081,
+          "mode": "100644",
+          "sha256": "8861e349cdb6e7a7198895ee31ad6fdc72587df337fae4dff6e51e1c41622a05"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/public/feature.json",
+          "bytes": 1431,
+          "mode": "100644",
+          "sha256": "e2a8ef987c29c5241905df0642c8b67ba49e125588301f369c1a450fbdc8587e"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/public/health.go",
+          "bytes": 1517,
+          "mode": "100644",
+          "sha256": "f67b7d9881f451240a31c477d2432995c1d0cdd0bbc76e6d0600ff6cee6a8754"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/public/public.go",
+          "bytes": 8068,
+          "mode": "100644",
+          "sha256": "ccbd88720e3e367aa77d593f58ad0b7f88413f90728ed4565ca138220fc5365c"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/public/public_test.go",
+          "bytes": 1432,
+          "mode": "100644",
+          "sha256": "7d59506b86e672c3e8d2cfc1b1783637264b08e76b778fe293d1b582635cb4c3"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/users/feature.json",
+          "bytes": 894,
+          "mode": "100644",
+          "sha256": "ea6ff3c972f86c155a5e7272dd2cb6b3dbf5ced1af233438255add249cdf7618"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/features/users/users.go",
+          "bytes": 8241,
+          "mode": "100644",
+          "sha256": "21067ef09609b8e9c440f15f3e39b4cb0300c8c10602ead1df2c82db2d71f69f"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/audit.go",
+          "bytes": 1595,
+          "mode": "100644",
+          "sha256": "9d357fadf84e3041b2ceb40aeb3810406cb0d5043ed8116c0201cb216d674954"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/config.go",
+          "bytes": 1695,
+          "mode": "100644",
+          "sha256": "883b7fc5ae967147d4658b93e747dfcc32c7bea087a9b0f492de9a248e644da0"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/database.go",
+          "bytes": 9966,
+          "mode": "100644",
+          "sha256": "799df4245324c6a066c8eaf0eff2d1a83414a1cf27e95d98be4cc6d66ef28f28"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/id.go",
+          "bytes": 805,
+          "mode": "100644",
+          "sha256": "90cabdb807c350d20cbc52deee6c044fca9b7ea0d0f85f546249b98ccb749dd5"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/middleware.go",
+          "bytes": 3576,
+          "mode": "100644",
+          "sha256": "e73aa59e26248dad694b772ab4ef88dcdf0adedbb18e9629cfc02495073f5089"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/middleware_test.go",
+          "bytes": 5570,
+          "mode": "100644",
+          "sha256": "0441e470f75a66decac8b41fd4e67af3f1fafff7b46e484289e76a844479e778"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/problem.go",
+          "bytes": 5555,
+          "mode": "100644",
+          "sha256": "2d9c0be6acb0b55725f559e4aa02d018918d39b8961aae2ae9ad8b98dff6344a"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/security.go",
+          "bytes": 1744,
+          "mode": "100644",
+          "sha256": "7c6293fccc98c511101c5d0e1293546df2c06cdbe5df25f1de7c8bd11c1ee784"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/security_test.go",
+          "bytes": 1173,
+          "mode": "100644",
+          "sha256": "ac04e82785164b5b4d9cf1fffeae5e4ac5d8fbde1493aa3f45960f01582eb930"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/session.go",
+          "bytes": 7510,
+          "mode": "100644",
+          "sha256": "a0d4e20458a2879ad935d86e270d610b654292b8f8c93bb8d24992d7ae841616"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/session_test.go",
+          "bytes": 4194,
+          "mode": "100644",
+          "sha256": "f97f8f10c40fac13a32b545e0adb56b45d69dc68ece76b1abf3bb1634aad69b3"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/state.go",
+          "bytes": 1145,
+          "mode": "100644",
+          "sha256": "d9a6a055326203950587665c9febc07f1190023648aafaca0c87bf205ffefe5e"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/time.go",
+          "bytes": 411,
+          "mode": "100644",
+          "sha256": "dde45b0bf249f8f57bc623ffb04ca9d7762712132f76a924b8bb420603ef8a4a"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/validate.go",
+          "bytes": 4657,
+          "mode": "100644",
+          "sha256": "ec417915febb34bd74304685d3608535a6c5620b9980a094422b8450c9e22989"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/backend/internal/platform/validate_test.go",
+          "bytes": 3700,
+          "mode": "100644",
+          "sha256": "b30099784b727e444a7db34d44640f94e4d24e2fca42c99a259fdb82dae0b140"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/index.html",
+          "bytes": 288,
+          "mode": "100644",
+          "sha256": "f64c7891f06d0d6b4f06f649d5efd968b1a88dd365eada3243bd1ffc976ba63f"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/package-lock.json",
+          "bytes": 50621,
+          "mode": "100644",
+          "sha256": "0e5205e20312ce508b08f56dd0962175623ef8577595770f676c99a5aa43d4ff"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/package.json",
+          "bytes": 641,
+          "mode": "100644",
+          "sha256": "255f9eacb684182e74d9ae949580bca144d945baaba2b8250e15f9181e38f8f0"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/AppShell.vue",
+          "bytes": 1508,
+          "mode": "100644",
+          "sha256": "80bca66b27e05d228e80c51943556a903498dedc7f28077f73f8817888fd5e7c"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/NotFoundView.vue",
+          "bytes": 264,
+          "mode": "100644",
+          "sha256": "d46ee090f62a6deb0c1ed14590ccdf9c1189d30c6c340890f3f393136b6b761b"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/articles/ArticleConsoleView.vue",
+          "bytes": 5113,
+          "mode": "100644",
+          "sha256": "8b52267bbdf691ea01aca1066798f23b6dd1ec1b75116fb511791d5602dcde77"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/articles/ArticleEditorView.vue",
+          "bytes": 7852,
+          "mode": "100644",
+          "sha256": "5d658695e592f41387546925e602a98d440b4acdd5a7c77950ff77a80da26896"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/articles/DashboardView.vue",
+          "bytes": 3049,
+          "mode": "100644",
+          "sha256": "c3ecd0bc2d60577af4e5b6b2a1bb4a77706a939ca7144d0e83d97fb5cf142a81"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/articles/feature.json",
+          "bytes": 1766,
+          "mode": "100644",
+          "sha256": "4fcd7a30e9ce0a106f148b2b1959093ce401a753aecc73b4bbb3966eb67d8ac8"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/articles/operations.ts",
+          "bytes": 3087,
+          "mode": "100644",
+          "sha256": "3e1ed77d89cbd8b1ff56121be17a49f620694d31ce92f83567fc15237f2bfb07"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/articles/routes.ts",
+          "bytes": 809,
+          "mode": "100644",
+          "sha256": "21fb17bcc9e4d5fa653b6f8f910706751199e49521f2a40ef131a05c30e4764e"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/auth/AuditView.vue",
+          "bytes": 2149,
+          "mode": "100644",
+          "sha256": "3e17aa7bd6c8429c9333231505efd7e468c663e0d75c995a9a6fc74d6fbb337c"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/auth/LoginView.vue",
+          "bytes": 3311,
+          "mode": "100644",
+          "sha256": "c1c01498e0d2629106480a7bb7a1e4bdb4cdd890a5b8427fa580397fbb31d012"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/auth/UsersView.vue",
+          "bytes": 3999,
+          "mode": "100644",
+          "sha256": "af9a6d0737f5dcb8e57e273a855cd3ce704c650c62aed4c90adf1c137d873bcd"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/auth/feature.json",
+          "bytes": 1242,
+          "mode": "100644",
+          "sha256": "393f5837a260448331ba5cf8f9ced5a207be10889b8347d328fba0a8953dc01c"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/auth/operations.ts",
+          "bytes": 2818,
+          "mode": "100644",
+          "sha256": "3e8f3341b3e93cfc3fe6ebd0dbdba8cc97ea4b196292b5fb1d0ff64c2404986c"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/auth/routes.ts",
+          "bytes": 515,
+          "mode": "100644",
+          "sha256": "3c03f6166ec14882b9fac192d6eb1addb8cb034ee19a0e97a71fbd790ff8ef5b"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/categories/CategoryConsoleView.vue",
+          "bytes": 4042,
+          "mode": "100644",
+          "sha256": "1b7a692e454f6477246038585dfbaff7586af90fa65f4f32495aa820b279bb83"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/categories/feature.json",
+          "bytes": 1155,
+          "mode": "100644",
+          "sha256": "1426fe8d6c31a84f38630821f7608fdb9e8e203c5d7e586e3a3f46b5c291dbf3"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/categories/operations.ts",
+          "bytes": 1821,
+          "mode": "100644",
+          "sha256": "e63785bac476f86c6cb09542d997862db3b700673923cbd50a804d8d27932bb8"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/categories/routes.ts",
+          "bytes": 254,
+          "mode": "100644",
+          "sha256": "900c61e5ae5331bc117d5395ad9a310f77fe50efbbe5ca567b9bc450825f51b7"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/public/PublicArticleDetailView.vue",
+          "bytes": 1717,
+          "mode": "100644",
+          "sha256": "37243dc69730ffe5ee6cdb067775c6e2da70b5c88284899ca56658da81e40402"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/public/PublicArticleListView.vue",
+          "bytes": 3274,
+          "mode": "100644",
+          "sha256": "113ee5a27684e76218e8cdf84df5b7790c26dfcb28e0b8f05298325c8305e79f"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/public/feature.json",
+          "bytes": 985,
+          "mode": "100644",
+          "sha256": "4ee59e27fb57939fcf449d79c778c975290e26c001b387cac30f2d1f2672acdd"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/public/operations.ts",
+          "bytes": 1710,
+          "mode": "100644",
+          "sha256": "94d7c4c8a24cc3203b545892a2194cdc5c510fd9bc8f0657522e9fb5e139cc3a"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/features/public/routes.ts",
+          "bytes": 376,
+          "mode": "100644",
+          "sha256": "ae9392fb4720f313b28820a2db48476abc5d2a801476dbf06fe3331c97453123"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/main.ts",
+          "bytes": 1303,
+          "mode": "100644",
+          "sha256": "f14b44a89f1e1b79e20f09837ba3e586cb00f9a7c633fe11df6027912a6bfe8d"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/platform/api.ts",
+          "bytes": 2722,
+          "mode": "100644",
+          "sha256": "51d5046da714146aee7f249f7af1cf6c1b8ca3b2edb3679c8a6c09bd110bae16"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/platform/errors.ts",
+          "bytes": 1702,
+          "mode": "100644",
+          "sha256": "038b7f8035a773cadb36d7d4d50290f759144106fc53678b8f07d6487d18d340"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/platform/schema.ts",
+          "bytes": 2561,
+          "mode": "100644",
+          "sha256": "b2d49220914e61b2949ddf691a79e1bf62278d084ffb3e303b23fd85cec054ee"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/src/platform/session.ts",
+          "bytes": 1551,
+          "mode": "100644",
+          "sha256": "99b31e84856baa2e24ff5ef80342b359721d92033e684bd71ca7482f219d8cf8"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/tsconfig.json",
+          "bytes": 558,
+          "mode": "100644",
+          "sha256": "2c2641de806857e9b22bff4fbc31a9729e0bf8f6162238e551b2142b30146fc6"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/frontend/vite.config.ts",
+          "bytes": 673,
+          "mode": "100644",
+          "sha256": "f91aa8645fbf96aadeb846e6613dda77f27c90fea10204c08e5d96a30f7912c3"
+        },
+        {
+          "path": "benchmarks/apps/arm-e/ocf.config.json",
+          "bytes": 131,
+          "mode": "100644",
+          "sha256": "1f5a3cf3f24d8ba51cdf43864eabef6dd6d06c00e16270da6909ed1e6bb93837"
+        }
+      ],
+      "excluded": []
+    }
+  ],
+  "linkedModules": [
+    {
+      "module": "@orangecode/core",
+      "root": "packages/core",
+      "archive": {
+        "path": "linked-core.tar",
+        "sha256": "724834fc69104fe65fe9a5012d1806d4f017cc6e2d7736ae9c67826bb70347bc",
+        "bytes": 292352
+      },
+      "content": {
+        "sha256": "d3890c300ef3dcdb85e245834f620f12c2c9292d1d460615bc7356426287d385",
+        "files": 33,
+        "bytes": 266222
+      },
+      "files": [
+        {
+          "path": "packages/core/package.json",
+          "bytes": 453,
+          "mode": "100644",
+          "sha256": "73f0ffbb121eeb8fbf6bfdc04203d4be1f42a833273113a7cc604e417d187701"
+        },
+        {
+          "path": "packages/core/src/analyze-view.ts",
+          "bytes": 30556,
+          "mode": "100644",
+          "sha256": "0c6d47569c1b9fd6519d2ae9d7a8db185e0f8488f03499971c0adfec8bdcd7e4"
+        },
+        {
+          "path": "packages/core/src/context.ts",
+          "bytes": 9418,
+          "mode": "100644",
+          "sha256": "68f284e526d54c5c9f90045237c941c2923f0ecc832513dbdf273dcc1e3ae5ca"
+        },
+        {
+          "path": "packages/core/src/explain.ts",
+          "bytes": 4906,
+          "mode": "100644",
+          "sha256": "759db46a6bef3a48764c238c6de3a43c7b0fd80cc4fe27a4f8e31a1dc9b74716"
+        },
+        {
+          "path": "packages/core/src/generate.ts",
+          "bytes": 11223,
+          "mode": "100644",
+          "sha256": "960da08eaaef98241774a852118cf116876288ce5431860855a512ef442d558e"
+        },
+        {
+          "path": "packages/core/src/graph-query.ts",
+          "bytes": 3566,
+          "mode": "100644",
+          "sha256": "e3a3d670b34848f483b75b9d15c8f129c3c0cdad19d8e8912d94ad550df7ab7c"
+        },
+        {
+          "path": "packages/core/src/impact.ts",
+          "bytes": 6284,
+          "mode": "100644",
+          "sha256": "d391c36de5ea070968b031fcfbeb514687e596ee99e274ac7259d5815471d06a"
+        },
+        {
+          "path": "packages/core/src/link-graph.ts",
+          "bytes": 10041,
+          "mode": "100644",
+          "sha256": "1369725f79051bf29d18cb3e1c075a001ea1f1bd8273fa370833f309a78482e2"
+        },
+        {
+          "path": "packages/core/src/manifests.ts",
+          "bytes": 6967,
+          "mode": "100644",
+          "sha256": "d78b5b79281f28e3dea3deb693101ad01ce4aad2664c10c8806321c4d82657c2"
+        },
+        {
+          "path": "packages/core/src/mcp.ts",
+          "bytes": 19867,
+          "mode": "100644",
+          "sha256": "15e2089e8e52c3c203b3b68024ea6ff0e3e814f4932b34ee5753204329ddcdb6"
+        },
+        {
+          "path": "packages/core/src/metrics.ts",
+          "bytes": 3259,
+          "mode": "100644",
+          "sha256": "a30bcebcb855f9531f50021e5ca647d15599a0492287d692f1c4bc3a545e8d82"
+        },
+        {
+          "path": "packages/core/src/paths.ts",
+          "bytes": 3126,
+          "mode": "100644",
+          "sha256": "2edc602f16c02bca919515d137c60b3a5f685abb4e39b10305f82ba93020eb1d"
+        },
+        {
+          "path": "packages/core/src/policy.ts",
+          "bytes": 8506,
+          "mode": "100644",
+          "sha256": "da242e20c7a7220b658bc6f4e82a07f27faa814927f1d6a205a3a7c9421ee919"
+        },
+        {
+          "path": "packages/core/src/protocol.ts",
+          "bytes": 1988,
+          "mode": "100644",
+          "sha256": "4b1c71d46905d47211eea8fd2b5b4dbc10f8a395cfc96773419f1e9d8ce32448"
+        },
+        {
+          "path": "packages/core/src/scan.ts",
+          "bytes": 5809,
+          "mode": "100644",
+          "sha256": "3c1ac351e93a9b58dbf6c81c4352b21630974b5c1de197011ea5ad028df57169"
+        },
+        {
+          "path": "packages/core/src/verify.ts",
+          "bytes": 15408,
+          "mode": "100644",
+          "sha256": "c4c342ebafcc1068d85c0ec4586a378dd453b36d54dafb3ea7b8c6f2b9b9a62f"
+        },
+        {
+          "path": "packages/core/tests/context.test.ts",
+          "bytes": 7674,
+          "mode": "100644",
+          "sha256": "64eaafe42adb20d3b010c9891e4ec720e77f07466747de16e44e4f7c4be9ee0b"
+        },
+        {
+          "path": "packages/core/tests/generate-manifest-boundaries.test.ts",
+          "bytes": 4840,
+          "mode": "100644",
+          "sha256": "8cda65835c4f1d6d8e285de674aa3b0efe76461641e1d46c9bc7cef416990f17"
+        },
+        {
+          "path": "packages/core/tests/generate.test.ts",
+          "bytes": 9558,
+          "mode": "100644",
+          "sha256": "0ee6a3d2ad119a39323fa3ba11ca071a112726e06ad0ff0d090cbcec7a76fb8a"
+        },
+        {
+          "path": "packages/core/tests/graph-query.test.ts",
+          "bytes": 3016,
+          "mode": "100644",
+          "sha256": "bf10131b133969f5b39d99d8a1eadf5bbd3d90b2b76ebcbaf740e93f0ba7137b"
+        },
+        {
+          "path": "packages/core/tests/impact.test.ts",
+          "bytes": 5906,
+          "mode": "100644",
+          "sha256": "72c04394715e9c06d82591b2d967e3b4058c1a1d5a47df0cb5d184eebd217a6b"
+        },
+        {
+          "path": "packages/core/tests/link-graph.test.ts",
+          "bytes": 9216,
+          "mode": "100644",
+          "sha256": "c9e705a3b02c1e363889faa47d1abdeccfd1395ab4bb6a3c03a0cb3b649ec411"
+        },
+        {
+          "path": "packages/core/tests/manifests.test.ts",
+          "bytes": 6392,
+          "mode": "100644",
+          "sha256": "2d88e6f8a4bff0a9f2dc56298439cde42f4c4be435b482b9eff045b8657b882c"
+        },
+        {
+          "path": "packages/core/tests/mcp-boundaries.test.ts",
+          "bytes": 8442,
+          "mode": "100644",
+          "sha256": "d6bff8cc052faf5d79d3444f1c2a7da972863089facbbafc57dcbb3db1b1bb62"
+        },
+        {
+          "path": "packages/core/tests/mcp.test.ts",
+          "bytes": 11422,
+          "mode": "100644",
+          "sha256": "61d3558521318f047d635b181049682c7fea6bc99dba0b3710f2649676f849d7"
+        },
+        {
+          "path": "packages/core/tests/metrics.test.ts",
+          "bytes": 5646,
+          "mode": "100644",
+          "sha256": "13648999ebec90caf352029c72e3b6d41a94261307ccd2262538d9be4b7572e5"
+        },
+        {
+          "path": "packages/core/tests/policy.test.ts",
+          "bytes": 8853,
+          "mode": "100644",
+          "sha256": "7e2b9d7b0f02433cd3e3105ebb5daee43a0418d4fa17df44b04a6394b20134fe"
+        },
+        {
+          "path": "packages/core/tests/scan.test.ts",
+          "bytes": 7759,
+          "mode": "100644",
+          "sha256": "3ac94ede6b0c66d11d65cc59fccde1b59bd76cdb88a17a5948b986c444577767"
+        },
+        {
+          "path": "packages/core/tests/verify-boundaries.test.ts",
+          "bytes": 8224,
+          "mode": "100644",
+          "sha256": "b53648176af9d7dd6fd36810f36e09e5d711334296e1e3224509e038e2b70f43"
+        },
+        {
+          "path": "packages/core/tests/verify.test.ts",
+          "bytes": 11784,
+          "mode": "100644",
+          "sha256": "ebaec7485febf3f8c08119e0d018886b196065283f5df78ce6d958bccf12eff1"
+        },
+        {
+          "path": "packages/core/tests/view-analyzer.test.ts",
+          "bytes": 11989,
+          "mode": "100644",
+          "sha256": "dcc665eb08b91ca0246a5132bada5231e119ce24a7de1ff2c5810ffbf4b07cd6"
+        },
+        {
+          "path": "packages/core/tests/view-definition-boundaries.test.ts",
+          "bytes": 3822,
+          "mode": "100644",
+          "sha256": "f9fb9a1a2bab14bce32f8e00010413418177a6e0f06d8d57bec00f11593d2f06"
+        },
+        {
+          "path": "packages/core/tsconfig.json",
+          "bytes": 302,
+          "mode": "100644",
+          "sha256": "ba28492b6fc58d860e3e947fd1ed2d3bbae6f8b3740cfbd14f813dc3cc79df59"
+        }
+      ],
+      "excluded": []
+    },
+    {
+      "module": "@orangecode/orangeview",
+      "root": "packages/orangeview",
+      "archive": {
+        "path": "linked-orangeview.tar",
+        "sha256": "f9f0c11e069832b780fe667ec9fe6233e138b25ad149eac0294556e85d4a802a",
+        "bytes": 81408
+      },
+      "content": {
+        "sha256": "03466c8e65874c6a29bffd5ea2b4e48b80ed72fafb98b92649db47df7fec196c",
+        "files": 16,
+        "bytes": 67789
+      },
+      "files": [
+        {
+          "path": "packages/orangeview/README.md",
+          "bytes": 5146,
+          "mode": "100644",
+          "sha256": "1046d645e1f9cb5f96b4ac4ea7768eb409bbae3f6256ec4cdc47343a07fafecd"
+        },
+        {
+          "path": "packages/orangeview/package.json",
+          "bytes": 955,
+          "mode": "100644",
+          "sha256": "90607756570a22787b47a701b2d8b912cb7bb003139a0e4e6ee483f577f2b2ef"
+        },
+        {
+          "path": "packages/orangeview/src/index.ts",
+          "bytes": 656,
+          "mode": "100644",
+          "sha256": "59edc09c3a789bf067a8819619943f86509058c16cff2e08a9ee25a9875dd398"
+        },
+        {
+          "path": "packages/orangeview/src/operation.ts",
+          "bytes": 5555,
+          "mode": "100644",
+          "sha256": "ef42683d7ca1cd105b350cdb47639d2f05f3cdeb6ef5d02b4f8c85a614b23040"
+        },
+        {
+          "path": "packages/orangeview/src/query.ts",
+          "bytes": 3757,
+          "mode": "100644",
+          "sha256": "a8e5b28bf4439d7067253a79fdbd2dee32adfb119911937e842a4d9e1325cb21"
+        },
+        {
+          "path": "packages/orangeview/src/route-source.ts",
+          "bytes": 5510,
+          "mode": "100644",
+          "sha256": "8297fb7dbb1ae202a5f2a69fa2d59e063ea37dfbd92155ccaa0b38ec93a1870a"
+        },
+        {
+          "path": "packages/orangeview/src/route.ts",
+          "bytes": 1731,
+          "mode": "100644",
+          "sha256": "633df1311e9236bf3f79b6cc757e26633bf48245e06fb5e4d79d09d608515370"
+        },
+        {
+          "path": "packages/orangeview/src/use-operation.ts",
+          "bytes": 2606,
+          "mode": "100644",
+          "sha256": "3c8a5436199f6da3e6be343ecea8f43ca0f8d94884f2b678feaf7b9d1441bed1"
+        },
+        {
+          "path": "packages/orangeview/src/vite.ts",
+          "bytes": 4748,
+          "mode": "100644",
+          "sha256": "2ebdc103ed6a168aeb303cc438fdbed5394cc063d4a109fcb965b820ccf889d4"
+        },
+        {
+          "path": "packages/orangeview/tests/composables.test.ts",
+          "bytes": 8225,
+          "mode": "100644",
+          "sha256": "16328f83f2fa4628b745ed6924f4a26959c3a457468d6c5d36f7a097640b5df5"
+        },
+        {
+          "path": "packages/orangeview/tests/operation.test.ts",
+          "bytes": 9476,
+          "mode": "100644",
+          "sha256": "1744e75aa5f1590f2d8c6ef7e925c36a02bb9130eccf6641f51dac4e8d4b5d86"
+        },
+        {
+          "path": "packages/orangeview/tests/query.test.ts",
+          "bytes": 2552,
+          "mode": "100644",
+          "sha256": "011bcf1e8a677ddab59be5fb7f18034dfa56da3df6f4ce504d58d4f3a51ceea6"
+        },
+        {
+          "path": "packages/orangeview/tests/route-source.test.ts",
+          "bytes": 5422,
+          "mode": "100644",
+          "sha256": "e102d4c622a68be463b85d832c1a9291133ff33d9b1207f136c7ae6b0f61a9dd"
+        },
+        {
+          "path": "packages/orangeview/tests/route.test.ts",
+          "bytes": 2258,
+          "mode": "100644",
+          "sha256": "5fd09042304ff6a2af7216c5014ce6c967f4621ee2f59da77c2163971f1758ed"
+        },
+        {
+          "path": "packages/orangeview/tests/vite.test.ts",
+          "bytes": 8899,
+          "mode": "100644",
+          "sha256": "e382a7a1606dc99ad4e67a1edbed6387e28aae56996458db2d3ad085fedb57ee"
+        },
+        {
+          "path": "packages/orangeview/tsconfig.json",
+          "bytes": 293,
+          "mode": "100644",
+          "sha256": "ff2ae448f613ea9e1ea5ca84ebabf3921d770720829dcc0628468184a85d0db7"
+        }
+      ],
+      "excluded": []
+    },
+    {
+      "module": "contracts",
+      "root": "contracts",
+      "archive": {
+        "path": "linked-contracts.tar",
+        "sha256": "cf63bde196d49df16cf9bb52d54873a3b1b99bcd022b1d29b82396b88fb24efe",
+        "bytes": 33280
+      },
+      "content": {
+        "sha256": "55b040da55e7c2615a9e8516b53a362e74cac59c8572ad5b73c7eb42827d8676",
+        "files": 9,
+        "bytes": 25033
+      },
+      "files": [
+        {
+          "path": "contracts/context.schema.json",
+          "bytes": 3684,
+          "mode": "100644",
+          "sha256": "d869dc332721136850a1dec6cfdbdb9cbc82cdcaf94055663d28caeeaaefb446"
+        },
+        {
+          "path": "contracts/diagnostic.schema.json",
+          "bytes": 2328,
+          "mode": "100644",
+          "sha256": "11be8b72436f297411ee9e4ac531dea36592ff0f0a312f6c86bcc783121f1090"
+        },
+        {
+          "path": "contracts/feature.example.json",
+          "bytes": 1113,
+          "mode": "100644",
+          "sha256": "6f256dafd7431bcd738faf888d302c49a37355ebc5374cc209fcd9bf519830d9"
+        },
+        {
+          "path": "contracts/feature.schema.json",
+          "bytes": 7272,
+          "mode": "100644",
+          "sha256": "cd710357075fa7147ff010aff864bde35d9f079a65f8330dc485cf739cc9f902"
+        },
+        {
+          "path": "contracts/feature.serve.example.json",
+          "bytes": 590,
+          "mode": "100644",
+          "sha256": "89e5b662613ca9ac25fc1e40bdd696886cbd1b3249b1cc87b77811d9989ff57d"
+        },
+        {
+          "path": "contracts/ir.schema.json",
+          "bytes": 4560,
+          "mode": "100644",
+          "sha256": "61cf3e6acf32c92db07dc0ff7c3b33662827f18a6995f14b3aa472ef6e56e18c"
+        },
+        {
+          "path": "contracts/tests/m2-protocols.test.mjs",
+          "bytes": 2348,
+          "mode": "100644",
+          "sha256": "876713745c7c5ce8d3bd5006cc0734fb1ee3e0619f0f5f7902b3fc197a356f7e"
+        },
+        {
+          "path": "contracts/tests/m3-verification.test.mjs",
+          "bytes": 1275,
+          "mode": "100644",
+          "sha256": "b2da57521ac4ce590f1be0636351d7d7337641fe4aa82747abb668210ef2e007"
+        },
+        {
+          "path": "contracts/verification.schema.json",
+          "bytes": 1863,
+          "mode": "100644",
+          "sha256": "9e85c3c5c073214043b66b65132b71162a5e2b6ef952c35be6ba3518b2728231"
+        }
+      ],
+      "excluded": []
+    },
+    {
+      "module": "example.com/orangecode/orangeserve",
+      "root": "go/orangeserve",
+      "archive": {
+        "path": "linked-orangeserve.tar",
+        "sha256": "5417762748da1ec3f3de03f51bae5475d0e4482213e5cfc90ccf77730ad78f5a",
+        "bytes": 40448
+      },
+      "content": {
+        "sha256": "b4e57d0f3e1295a904e5ad1c1c1c19ad04af05eeeb29751caca3f6a6e0ef6a7c",
+        "files": 8,
+        "bytes": 32668
+      },
+      "files": [
+        {
+          "path": "go/orangeserve/README.md",
+          "bytes": 2123,
+          "mode": "100644",
+          "sha256": "738ce27c050874bfecb5f8bd1692513f0624219a45a0c70347f7888c87936365"
+        },
+        {
+          "path": "go/orangeserve/go.mod",
+          "bytes": 53,
+          "mode": "100644",
+          "sha256": "d1f146815fa6932acd5c694d17e7d6eca35c12a1e76c1553e4f7ebd134a10d08"
+        },
+        {
+          "path": "go/orangeserve/json.go",
+          "bytes": 841,
+          "mode": "100644",
+          "sha256": "130224c9581841a6c5e5b12b2841c9bd04ee9f283c7a9fbdf9a9643d050c2262"
+        },
+        {
+          "path": "go/orangeserve/lifecycle.go",
+          "bytes": 2183,
+          "mode": "100644",
+          "sha256": "5dd3be65e331c1edcfc0f8766c07494ca560e49b0d056f1d98b8fa39f00b1794"
+        },
+        {
+          "path": "go/orangeserve/lifecycle_test.go",
+          "bytes": 6116,
+          "mode": "100644",
+          "sha256": "00d33189078931ff28ccd1fe263eea61415c38dfe89255d23a301105f0a8bc6a"
+        },
+        {
+          "path": "go/orangeserve/operation.go",
+          "bytes": 6740,
+          "mode": "100644",
+          "sha256": "b15d693ae82135db430ce7b0920b08c216326cc446f5a8e2667f367d92d6a55e"
+        },
+        {
+          "path": "go/orangeserve/operation_test.go",
+          "bytes": 11891,
+          "mode": "100644",
+          "sha256": "1f834a7611ad0fbcfccb56381a8f2ed44f20c231624e4124bced923e1749e717"
+        },
+        {
+          "path": "go/orangeserve/problem.go",
+          "bytes": 2721,
+          "mode": "100644",
+          "sha256": "3e7bc2750f0f5877f726e7ae9abce341bf751840934fee2077c99e189838948e"
+        }
+      ],
+      "excluded": []
+    }
+  ],
+  "dependencyProvenance": {
+    "schemaVersion": "1.0",
+    "nodeModulesSource": "host",
+    "lockfile": {
+      "path": "pnpm-lock.yaml",
+      "sha256": "33db1f8aa47dae9233c57376d51011e2c0111e33210952ca919d89199069aafa",
+      "bytes": 54869
+    },
+    "packageManager": {
+      "field": "pnpm@10.32.1",
+      "name": "pnpm",
+      "version": "10.32.1"
+    },
+    "packageManagerSource": {
+      "path": "package.json",
+      "sha256": "a4f5bfc182e1c245d5f86e5752ccf9ddaf18378da30ae8ce94a56336f92d7ede",
+      "bytes": 1212
+    },
+    "declarations": [
+      {
+        "module": "@orangecode/core",
+        "root": "packages/core",
+        "packageJson": {
+          "path": "packages/core/package.json",
+          "sha256": "73f0ffbb121eeb8fbf6bfdc04203d4be1f42a833273113a7cc604e417d187701",
+          "bytes": 453
+        },
+        "declarations": {
+          "sha256": "2d33300bfef220dddd3b2bfe64b77387b0a07eb2a5aa08adb4f1d88c09bd9b9a",
+          "total": 4,
+          "sections": {
+            "dependencies": 3,
+            "devDependencies": 1,
+            "optionalDependencies": 0,
+            "peerDependencies": 0
+          },
+          "workspaceDependencies": []
+        }
+      },
+      {
+        "module": "@orangecode/orangeview",
+        "root": "packages/orangeview",
+        "packageJson": {
+          "path": "packages/orangeview/package.json",
+          "sha256": "90607756570a22787b47a701b2d8b912cb7bb003139a0e4e6ee483f577f2b2ef",
+          "bytes": 955
+        },
+        "declarations": {
+          "sha256": "fa5c615662bb769077e0a938b2ea964b523c2d3632d7420383488ba5e2c65d54",
+          "total": 12,
+          "sections": {
+            "dependencies": 3,
+            "devDependencies": 7,
+            "optionalDependencies": 0,
+            "peerDependencies": 2
+          },
+          "workspaceDependencies": [
+            "@orangecode/core"
+          ]
+        }
+      }
+    ]
+  },
+  "manifestSha256": "11f4c7e63402cfb89e3d4f5ecffae399ebc67a0ef5d62ed7aef41f8bd5fc8bd8"
+}
