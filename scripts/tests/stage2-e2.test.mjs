@@ -514,3 +514,19 @@ test('the CLI rejects unknown commands, unknown flags and missing arguments', ()
   assert.match(usage.stderr, /usage:/u);
 });
 
+
+test('every fault anchor matches its current arm source exactly once', () => {
+  // Anchor drift silently disables a fault family: the injector refuses, but only at run time.
+  for (const taskId of FAULT_TASK_IDS) {
+    const fault = FAULT_CATALOG[taskId];
+    for (const [arm, patches] of Object.entries(fault.patches)) {
+      const armRoot = join(repoRoot, 'benchmarks', 'apps', arm === 'B' ? 'arm-b' : 'arm-e');
+      for (const patch of patches) {
+        const text = readFileSync(join(armRoot, patch.path), 'utf8');
+        const occurrences = text.split(patch.find).length - 1;
+        assert.equal(occurrences, 1, taskId + ' ' + arm + ' ' + patch.invariant + ' anchor count');
+        assert.notEqual(patch.find, patch.replace);
+      }
+    }
+  }
+});
