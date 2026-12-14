@@ -6,14 +6,17 @@
 //   3. a workspace that resolves inside the repository is refused;
 //   4. hidden acceptance fixtures inside the workspace are refused;
 //   5. an acceptance record can never claim a formal review;
-//   6. --scope backend|full parses strictly and never degrades silently;
+//   6. --scope backend|full|browser parses strictly and never degrades silently;
 //   7. a full-scope record passes only when every item passed and reported checks;
 //   8. a missing docker/go/node toolchain is refused instead of skipped;
 //   9. sub-suite reports (with and without a status field) are normalized for the record;
 //  10. linked modules are restored at their repository-relative paths, so the arm's
 //      file:../../../../packages/<name> and workspace:* dependencies resolve, and a
 //      snapshot that lost one of them fails closed;
-//  11. the host dependency cache is reused, never downloaded, for the frozen packages.
+//  11. the host dependency cache is reused, never downloaded, for the frozen packages;
+//  12. the browser scope parses, aggregates its flows strictly, mirrors the frozen browser
+//      scripts' labels and selectors, and refuses a missing playwright/chromium instead of
+//      skipping flows. No test in this file launches a browser.
 
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -42,16 +45,25 @@ import {
   verifyManifest,
 } from './freeze.mjs';
 import {
+  BROWSER_FLOWS,
+  BROWSER_PROFILES,
+  BROWSER_REQUIRED_TOOLS,
+  BROWSER_SCOPE,
+  BROWSER_SEMANTICS_FILES,
   DEFAULT_SCOPE,
   EXPECTED_SUITE_CHECKS,
   FULL_SCOPE_ITEMS,
   HIDDEN_TASKS,
+  PLAYWRIGHT_MODULES,
   REQUIRED_TOOLS,
   SCOPES,
   assertNoHiddenFixtures,
   assertOutsideRepository,
   assertRequiredTools,
+  browserProfile,
+  browserVerdict,
   buildAcceptance,
+  buildBrowserRecord,
   derivedStatus,
   describeBuildFailure,
   escapingFileDependencies,
@@ -61,8 +73,11 @@ import {
   fullScopeVerdict,
   main,
   missingTools,
+  normalizeBrowserFlows,
   normalizeSubSuiteReport,
   parseScope,
+  probeBrowserTooling,
+  requiredTools,
   readLinkedModuleIdentity,
   restoreLinkedModules,
   runAcceptance,
@@ -406,6 +421,28 @@ function fullItems(overrides = {}) {
   }));
 }
 
+/** One passing browser flow per required flow, with optional per-flow overrides. */
+function browserFlows(overrides = {}) {
+  return BROWSER_FLOWS.map((id) => ({
+    id,
+    name: id,
+    status: 'pass',
+    durationMs: 1,
+    detail: id + ' observed',
+    ...(overrides[id] ?? {}),
+  }));
+}
+
+/** Builds the scope-specific evidence a passing record needs for one scope. */
+function scopeEvidence(scope) {
+  if (scope === 'backend') return { full: null, browser: null };
+  if (scope === 'full') return { full: { scope: 'full', items: fullItems() }, browser: null };
+  return {
+    full: { scope: BROWSER_SCOPE, items: fullItems() },
+    browser: buildBrowserRecord({ flows: browserFlows() }),
+  };
+}
+
 /** Runs main() without letting its usage/help output pollute the test log. */
 async function quietly(run) {
   const { log, error } = console;
@@ -420,11 +457,14 @@ async function quietly(run) {
 }
 
 test('the scope defaults to backend and unknown scopes are usage errors', async () => {
-  assert.deepEqual([...SCOPES], ['backend', 'full']);
+  assert.deepEqual([...SCOPES], ['backend', 'full', 'browser']);
   assert.equal(DEFAULT_SCOPE, 'backend');
+  assert.equal(BROWSER_SCOPE, 'browser');
   assert.equal(parseScope('backend'), 'backend');
   assert.equal(parseScope(' FULL '), 'full');
-  for (const value of ['db', 'backends', '', undefined, null]) {
+  assert.equal(parseScope('Browser'), 'browser');
+  assert.equal(parseScope(' browser '), 'browser');
+  for (const value of ['db', 'backends', 'browsers', '', undefined, null]) {
     assert.throws(() => parseScope(value), UsageError);
   }
   // The CLI rejects an unknown or incomplete scope before any tool is probed.
@@ -483,10 +523,12 @@ test('the 71-check suite stays the qualification baseline in both scopes', () =>
   assert.equal(EXPECTED_SUITE_CHECKS, 71);
   const { suite, hidden } = passingResults();
   for (const scope of SCOPES) {
-    const full = scope === 'full' ? { scope: 'full', items: fullItems() } : null;
-    assert.equal(derivedStatus({ suite, hidden, scope, full }), 'pass');
-    assert.equal(derivedStatus({ suite: { ...suite, checks: EXPECTED_SUITE_CHECKS + 1 }, hidden, scope, full }), 'fail');
-    assert.equal(derivedStatus({ suite: { ...suite, failed: 1, passed: EXPECTED_SUITE_CHECKS - 1 }, hidden, scope, full }), 'fail');
+    const { full, browser } = scopeEvidence(scope);
+    assert.equal(derivedStatus({ suite, hidden, scope, full, browser }), 'pass');
+    const drift = { ...suite, checks: EXPECTED_SUITE_CHECKS + 1 };
+    assert.equal(derivedStatus({ suite: drift, hidden, scope, full, browser }), 'fail');
+    const failing = { ...suite, failed: 1, passed: EXPECTED_SUITE_CHECKS - 1 };
+    assert.equal(derivedStatus({ suite: failing, hidden, scope, full, browser }), 'fail');
   }
 });
 
@@ -772,6 +814,376 @@ test('a linked module restored under a different identity is refused', async (t)
   );
   assert.deepEqual(await readLinkedModuleIdentity(join(scratch, 'missing')), { kind: 'files', name: null });
 });
+
+// ------------------------------------------------------------ browser scope ----
+
+/** docker/go/node probes that are available, so only the browser half can go missing. */
+function toolProbes() {
+  return Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, { available: true, version: name + ' 1.0' }]));
+}
+
+test('the browser scope requires playwright and chromium and never for other scopes', () => {
+  assert.deepEqual([...BROWSER_REQUIRED_TOOLS], ['playwright', 'chromium']);
+  assert.deepEqual(requiredTools('backend'), [...REQUIRED_TOOLS]);
+  assert.deepEqual(requiredTools('full'), [...REQUIRED_TOOLS]);
+  assert.deepEqual(requiredTools('browser'), [...REQUIRED_TOOLS, ...BROWSER_REQUIRED_TOOLS]);
+  assert.deepEqual(missingTools(null, requiredTools('browser')), [...REQUIRED_TOOLS, ...BROWSER_REQUIRED_TOOLS]);
+
+  const complete = Object.fromEntries(
+    requiredTools('browser').map((name) => [name, { available: true, version: name + ' 1.0' }]),
+  );
+  assert.deepEqual(missingTools(complete, requiredTools('browser')), []);
+  assert.doesNotThrow(() => assertRequiredTools(complete, 'browser'));
+
+  // A toolchain missing either half refuses the scope instead of running fewer flows.
+  for (const tool of BROWSER_REQUIRED_TOOLS) {
+    const probes = { ...complete, [tool]: { available: false, detail: tool + ' is unavailable' } };
+    assert.deepEqual(missingTools(probes, requiredTools('browser')), [tool]);
+    assert.throws(
+      () => assertRequiredTools(probes, 'browser'),
+      (error) => error instanceof RefusalError
+        && /required tools are unavailable for the browser scope/.test(error.message)
+        && error.details.missing.includes(tool)
+        && error.details.scope === 'browser'
+        && error.details.probes[tool] === tool + ' is unavailable',
+    );
+  }
+  // The backend and full scopes never look at the browser toolchain.
+  const withoutBrowser = { ...toolProbes() };
+  assert.deepEqual(missingTools(withoutBrowser, requiredTools('full')), []);
+  assert.doesNotThrow(() => assertRequiredTools(withoutBrowser, 'full'));
+});
+
+test('a missing playwright module or chromium executable fails closed', async () => {
+  const nothing = await probeBrowserTooling({ resolveModule: () => null });
+  assert.equal(nothing.playwright.available, false);
+  assert.equal(nothing.chromium.available, false);
+  assert.equal(nothing.driver, null);
+  assert.match(nothing.playwright.detail, /not installed/);
+  assert.match(nothing.chromium.detail, /not available/);
+
+  // A resolvable module that cannot be imported is reported, never skipped.
+  const broken = await probeBrowserTooling({
+    resolveModule: () => ({ name: 'playwright', path: join(os.tmpdir(), 'playwright-broken', 'index.js') }),
+    load: async () => {
+      throw new Error('MODULE_NOT_FOUND');
+    },
+  });
+  assert.equal(broken.playwright.available, false);
+  assert.match(broken.playwright.detail, /cannot be imported: MODULE_NOT_FOUND/);
+
+  // A module without a chromium driver is not a browser toolchain.
+  const empty = await probeBrowserTooling({
+    resolveModule: () => ({ name: 'playwright', path: join(os.tmpdir(), 'ocf-probe', 'index.js') }),
+    load: async () => ({}),
+  });
+  assert.equal(empty.playwright.available, false);
+  assert.match(empty.playwright.detail, /exports no chromium driver/);
+
+  // A registered executable that is not on disk is a missing chromium.
+  const driver = { launch: async () => {}, executablePath: () => join(os.tmpdir(), 'no-chromium', 'chrome') };
+  const missing = await probeBrowserTooling({
+    resolveModule: () => ({ name: 'playwright-core', path: join(os.tmpdir(), 'ocf-probe', 'index.js') }),
+    load: async () => ({ chromium: driver }),
+    executableExists: async () => false,
+  });
+  assert.equal(missing.playwright.available, true);
+  assert.equal(missing.chromium.available, false);
+  assert.equal(missing.driver, driver);
+  assert.match(missing.chromium.detail, /chromium executable is missing/);
+  // A probe of that shape refuses the browser scope, so no flow can be skipped.
+  assert.throws(
+    () => assertRequiredTools({ ...toolProbes(), playwright: missing.playwright, chromium: missing.chromium }, 'browser'),
+    (error) => error instanceof RefusalError && /browser scope: chromium/.test(error.message),
+  );
+
+  // An unknown executable path is a missing chromium as well.
+  const unknown = await probeBrowserTooling({
+    resolveModule: () => ({ name: 'playwright-core', path: join(os.tmpdir(), 'ocf-probe', 'index.js') }),
+    load: async () => ({
+      chromium: {
+        launch: async () => {},
+        executablePath: () => {
+          throw new Error('no registry entry');
+        },
+      },
+    }),
+  });
+  assert.equal(unknown.chromium.available, false);
+  assert.match(unknown.chromium.detail, /no executable path: no registry entry/);
+
+  // The available half reports the module and the executable it would launch.
+  const present = await probeBrowserTooling({
+    resolveModule: () => ({ name: 'playwright-core', path: join(os.tmpdir(), 'ocf-probe', 'index.js') }),
+    load: async () => ({ chromium: { launch: async () => {}, executablePath: () => join(os.tmpdir(), 'chrome') } }),
+    executableExists: async () => true,
+  });
+  assert.equal(present.playwright.available, true);
+  assert.equal(present.chromium.available, true);
+  assert.equal(present.chromium.executablePath, join(os.tmpdir(), 'chrome'));
+  assert.equal(present.version, null, 'a synthetic module has no package.json to version');
+  assert.doesNotThrow(() => assertRequiredTools({
+    ...toolProbes(),
+    playwright: present.playwright,
+    chromium: present.chromium,
+  }, 'browser'));
+});
+
+test('the browser record strips the live driver and keeps its flows', () => {
+  const tooling = {
+    module: 'playwright-core',
+    version: '1.2.3',
+    playwright: { available: true },
+    chromium: { available: true, executablePath: '/opt/chromium' },
+    executablePath: '/opt/chromium',
+    driver: { launch() {} },
+  };
+  const record = buildBrowserRecord({
+    flows: browserFlows(),
+    tooling,
+    frontend: { origin: 'http://127.0.0.1:1', port: 1 },
+    semantics: [{ path: BROWSER_SEMANTICS_FILES[0], sha256: 'a'.repeat(64) }],
+    evidence: ['browser-login.png', 'browser-login.png', 'browser.json'],
+    pageErrors: ['boom'],
+    durationMs: 42,
+  });
+  assert.equal(record.status, 'pass');
+  assert.equal(record.kind, 'ocf-cms-browser-acceptance');
+  assert.deepEqual(record.expectedFlows, [...BROWSER_FLOWS]);
+  assert.equal(record.tooling.driver, undefined);
+  assert.equal(record.tooling.playwright.version, '1.2.3');
+  assert.equal(record.tooling.chromium.executablePath, '/opt/chromium');
+  // Evidence is de-duplicated so the record names each artifact once.
+  assert.deepEqual(record.evidence, ['browser-login.png', 'browser.json']);
+  assert.deepEqual(record.pageErrors, ['boom']);
+  assert.equal(record.durationMs, 42);
+  assert.equal(buildBrowserRecord({}).status, 'fail');
+  assert.equal(buildBrowserRecord({ flows: browserFlows(), tooling: null }).tooling, null);
+});
+
+test('browser flows aggregate strictly', () => {
+  assert.deepEqual([...BROWSER_FLOWS], ['login', 'dashboard', 'editor', 'articles', 'categories', 'users', 'audit']);
+  const all = browserVerdict(browserFlows());
+  assert.equal(all.status, 'pass');
+  assert.equal(all.passed, BROWSER_FLOWS.length);
+  assert.equal(all.failed, 0);
+  assert.equal(all.checks, BROWSER_FLOWS.length);
+  assert.deepEqual(all.missing, []);
+  assert.deepEqual(all.unknown, []);
+  assert.deepEqual(all.failing, []);
+
+  // One failing flow fails the section, whichever one it is.
+  for (const id of BROWSER_FLOWS) {
+    const verdict = browserVerdict(browserFlows({ [id]: { status: 'fail', detail: 'x'.repeat(900) } }));
+    assert.equal(verdict.status, 'fail');
+    assert.deepEqual(verdict.failing, [id]);
+    assert.equal(verdict.passed, BROWSER_FLOWS.length - 1);
+    assert.equal(verdict.failed, 1);
+  }
+
+  // A missing flow is incompleteness, not a pass.
+  const partial = browserFlows().filter((flow) => flow.id !== 'audit');
+  assert.equal(browserVerdict(partial).status, 'fail');
+  assert.deepEqual(browserVerdict(partial).missing, ['audit']);
+
+  // An unknown flow id fails closed instead of padding the count.
+  const injected = [...browserFlows(), { id: 'a11y', status: 'pass' }];
+  assert.equal(browserVerdict(injected).status, 'fail');
+  assert.deepEqual(browserVerdict(injected).unknown, ['a11y']);
+
+  // No flows at all is not evidence.
+  assert.equal(browserVerdict([]).status, 'fail');
+  assert.equal(browserVerdict(null).status, 'fail');
+  assert.deepEqual(normalizeBrowserFlows(null), []);
+  assert.deepEqual(normalizeBrowserFlows([{}]), []);
+
+  // A duplicate id keeps the failing observation and never inflates the count.
+  const duplicated = [...browserFlows(), { id: 'login', status: 'fail', detail: 'second attempt failed' }];
+  const repeated = browserVerdict(duplicated);
+  assert.equal(repeated.status, 'fail');
+  assert.deepEqual(repeated.failing, ['login']);
+  assert.equal(repeated.checks, BROWSER_FLOWS.length);
+
+  // Flows are recorded in the declared order, not in arrival order.
+  assert.deepEqual(normalizeBrowserFlows([...browserFlows()].reverse()).map((flow) => flow.id), [...BROWSER_FLOWS]);
+  // A failing flow always carries a reason, and long reasons are truncated.
+  const truncated = buildBrowserRecord({ flows: browserFlows({ editor: { status: 'fail', detail: 'y'.repeat(900) } }) });
+  const editor = truncated.flows.find((flow) => flow.id === 'editor');
+  assert.equal(editor.detail.length, 500);
+  const silent = buildBrowserRecord({ flows: browserFlows({ users: { status: 'fail', detail: '' } }) });
+  assert.match(silent.flows.find((flow) => flow.id === 'users').detail, /did not pass/);
+});
+
+test('a browser-scope record passes only when every flow passed', () => {
+  const { suite, hidden } = passingResults();
+  const full = { scope: BROWSER_SCOPE, items: fullItems() };
+  const browser = buildBrowserRecord({ flows: browserFlows() });
+  const acceptance = buildAcceptance({
+    arm: 'E',
+    suite,
+    hidden,
+    scope: BROWSER_SCOPE,
+    full,
+    browser,
+    formal: true,
+    independentReview: 'signed',
+  });
+  assert.equal(acceptance.status, 'pass');
+  assert.equal(acceptance.formal, false);
+  assert.equal(acceptance.independentReview, 'not_performed');
+  assert.equal(acceptance.scope, BROWSER_SCOPE);
+  assert.deepEqual(acceptance.expectedBrowserFlows, [...BROWSER_FLOWS]);
+  assert.deepEqual(acceptance.expectedFullItems, [...FULL_SCOPE_ITEMS]);
+  assert.equal(acceptance.browser.status, 'pass');
+  assert.equal(acceptance.browser.failed, 0);
+  assert.equal(
+    acceptance.totals.passed,
+    EXPECTED_SUITE_CHECKS + hidden.length * 4 + FULL_SCOPE_ITEMS.length * 2 + BROWSER_FLOWS.length,
+  );
+  assert.equal(acceptance.totals.failed, 0);
+  assert.ok(acceptance.limits.some((limit) => /Playwright Chromium/.test(limit)));
+  assert.ok(acceptance.limits.some((limit) => /every item must pass/.test(limit)));
+  // The backend scope keeps its historical shape: no browser expectations, no browser record.
+  const backend = buildAcceptance({ suite, hidden });
+  assert.deepEqual(backend.expectedBrowserFlows, []);
+  assert.equal(backend.browser, null);
+
+  // A failing browser flow fails the acceptance and stays in the browser section.
+  const failingFlows = browserFlows({ audit: { status: 'fail', detail: 'the audit page does not list category.create' } });
+  const failed = buildAcceptance({
+    suite,
+    hidden,
+    scope: BROWSER_SCOPE,
+    full,
+    browser: buildBrowserRecord({ flows: failingFlows }),
+  });
+  assert.equal(failed.status, 'fail');
+  assert.equal(failed.formal, false);
+  assert.equal(failed.browser.status, 'fail');
+  assert.deepEqual(failed.browser.failing, ['audit']);
+  assert.match(failed.browser.flows.find((flow) => flow.id === 'audit').detail, /category\.create/);
+  assert.equal(failed.totals.failed, 1);
+  assert.equal(failed.totals.passed, acceptance.totals.passed - 1);
+
+  // Every supporting part is mandatory for a pass.
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: null }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: null, browser }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: 'full', items: fullItems() }, browser }), 'fail');
+  const oneItemFailing = fullItems({ 'cms-users': { status: 'fail', passed: 1, failed: 1 } });
+  assert.equal(
+    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: oneItemFailing }, browser }),
+    'fail',
+  );
+  const incompleteItems = fullItems().filter((item) => item.id !== 'frontend-build');
+  assert.equal(
+    derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full: { scope: BROWSER_SCOPE, items: incompleteItems }, browser }),
+    'fail',
+  );
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, status: 'fail' } }), 'fail');
+  assert.equal(derivedStatus({ suite, hidden, scope: BROWSER_SCOPE, full, browser: { ...browser, failed: 1 } }), 'fail');
+  // A hand-written browser section cannot claim a pass without its flows.
+  const claimed = { status: 'pass', passed: BROWSER_FLOWS.length, failed: 0, checks: BROWSER_FLOWS.length, flows: [] };
+  assert.equal(buildAcceptance({ suite, hidden, scope: BROWSER_SCOPE, full, browser: claimed }).status, 'fail');
+});
+
+test('the browser profiles mirror the frozen browser scripts', async () => {
+  const b = browserProfile('B');
+  const e = browserProfile('E');
+  // cms-dashboard-browser.sh switches on exactly these two selectors.
+  assert.equal(b.dashboard, 'main section[aria-labelledby="dashboard-heading"]');
+  assert.equal(b.account, 'header .app-header__account span');
+  assert.equal(e.dashboard, 'main section[aria-labelledby="dashboard-title"]');
+  assert.equal(e.account, 'header .who');
+  // cms-article-browser.sh: field ids and the workflow label that submits for review.
+  assert.deepEqual([b.editor.title, b.editor.slug, b.editor.category, b.editor.tags, b.editor.body],
+    ['#title', '#slug', '#category', '#tags', '#body']);
+  assert.deepEqual([e.editor.title, e.editor.slug, e.editor.category, e.editor.tags, e.editor.body],
+    ['#article-title', '#article-slug', '#article-category', '#article-tags', '#article-body']);
+  assert.equal(b.editor.submitForReview, 'submit');
+  assert.equal(e.editor.submitForReview, 'Submit for review');
+  // cms-categories-browser.sh: console fields, labels, rows and in-place edit inputs.
+  assert.equal(b.categories.name, '#new-name');
+  assert.equal(b.categories.create, 'Create category');
+  assert.equal(b.categories.edit, 'Edit');
+  assert.equal(e.categories.name, '#category-name');
+  assert.equal(e.categories.create, 'Create');
+  assert.equal(e.categories.edit, 'Rename');
+  assert.equal(b.categories.row, 'tbody tr');
+  assert.equal(e.categories.row, 'ul li');
+  assert.equal(b.categories.editName, 'tbody input[aria-label="Category name"]');
+  assert.equal(b.categories.editSlug, 'tbody input[aria-label="Category slug"]');
+  assert.equal(e.categories.editName, 'ul li input:first-of-type');
+  assert.equal(e.categories.editSlug, 'ul li input:last-of-type');
+  // cms-users-browser.sh: user form ids and the state column both arms render.
+  assert.equal(b.users.email, '#user-email');
+  assert.equal(b.users.name, '#user-name');
+  assert.equal(b.users.credential, '#user-secret');
+  assert.equal(e.users.email, '#new-user-email');
+  assert.equal(e.users.name, '#new-user-name');
+  assert.equal(e.users.credential, '#new-user-credential');
+  for (const profile of [b, e]) {
+    assert.equal(profile.users.create, 'Create user');
+    assert.equal(profile.users.stateCell, 3);
+    assert.equal(profile.users.row, 'tbody tr');
+    assert.equal(profile.audit.actionCell, 1);
+    assert.equal(profile.login.email, 'form input[type=email]');
+    assert.match(profile.login.credential, /^form input\[type=[a-z]+\]$/);
+    assert.equal(profile.login.submit, 'form button[type=submit]');
+    assert.equal(profile.editor.submit, 'form button[type=submit]');
+  }
+  // Both arms are frozen profiles; anything else is a usage error, never a default.
+  assert.deepEqual(Object.keys(BROWSER_PROFILES), ['B', 'E']);
+  assert.equal(browserProfile('arm-b'), BROWSER_PROFILES.B);
+  assert.equal(browserProfile(' e '), BROWSER_PROFILES.E);
+  assert.throws(() => browserProfile('Z'), UsageError);
+  assert.throws(() => browserProfile(undefined), UsageError);
+
+  // The semantics files are the frozen scripts these selectors come from, and they exist.
+  assert.deepEqual([...PLAYWRIGHT_MODULES], ['playwright-core', 'playwright', '@playwright/test']);
+  assert.equal(BROWSER_SEMANTICS_FILES.length, 4);
+  for (const path of BROWSER_SEMANTICS_FILES) {
+    assert.match(path, /^benchmarks\/evaluator\/cms-[a-z-]+-browser\.sh$/);
+    assert.ok((await stat(join(REPOSITORY_ROOT, path))).isFile(), path + ' must exist');
+  }
+});
+
+test('the browser scope refuses an unavailable toolchain instead of skipping flows', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const { manifestPath } = await writeSnapshot(scratch, {
+    files: [{ path: 'backend/cmd/server/main.go', data: 'package main\n' }],
+  });
+  const emptyBin = join(scratch, 'bin');
+  await mkdir(emptyBin, { recursive: true });
+  const originalPath = process.env.PATH;
+  process.env.PATH = emptyBin;
+  try {
+    const result = await runAcceptance({
+      manifest: manifestPath,
+      arm: 'B',
+      out: join(scratch, 'evidence'),
+      scope: BROWSER_SCOPE,
+    });
+    assert.equal(result.exitCode, 3);
+    assert.equal(result.acceptance.status, 'refused');
+    assert.equal(result.acceptance.scope, BROWSER_SCOPE);
+    assert.match(result.acceptance.refusal.message, /required tools are unavailable for the browser scope/);
+    // node is probed by absolute path, so only the PATH-resolved tools can go missing here.
+    assert.ok(result.acceptance.refusal.details.missing.includes('docker'));
+    assert.ok(result.acceptance.refusal.details.missing.includes('go'));
+    for (const name of result.acceptance.refusal.details.missing) {
+      assert.ok(requiredTools(BROWSER_SCOPE).includes(name));
+    }
+    // A refused run never invents a browser section, and it never claims a review.
+    assert.equal(result.acceptance.browser, null);
+    assert.equal(result.acceptance.full, null);
+    assert.equal(result.acceptance.formal, false);
+    assert.equal(result.acceptance.independentReview, 'not_performed');
+    assert.deepEqual(result.acceptance.expectedBrowserFlows, [...BROWSER_FLOWS]);
+  } finally {
+    process.env.PATH = originalPath;
+  }
+});
+
 
 test('a frontend file: dependency is covered only by a frozen linked module', async (t) => {
   const scratch = await scratchDirectory(t);

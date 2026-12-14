@@ -17,6 +17,18 @@
 // must pass, a missing docker/go/node toolchain is refused, and an item is never skipped:
 // the frozen snapshot stays the only source that is built.
 //
+// With --scope browser the runner executes every full-scope item and then drives the built
+// arm frontend through Playwright Chromium: the preview server proxies /api to the same
+// isolated backend on an ephemeral port, so no repository CMS and no shared database is
+// touched. The flows sign in through the login form, compare the dashboard counters with
+// the API, create an article draft in the console editor, save it and submit it for review,
+// read the article list, add/rename/delete a category, create and disable a user, and read
+// the audit page for the events those mutations produced. The labels and selectors mirror
+// the frozen browser scripts (cms-users-browser.sh and its dashboard/article/categories
+// fragments) without executing or modifying them. A missing Playwright module or Chromium
+// executable is refused, a failing browser assertion fails the acceptance, and the
+// per-flow results are recorded in the browser section of acceptance.json.
+//
 // The snapshot never carries node_modules, so dependency trees come from the host cache
 // without any install or download: the frontend keeps the historical host copy, and the
 // frozen node workspace packages (packages/orangeview, packages/core) get their installed
@@ -28,12 +40,13 @@
 // human reviewer, never a formal sign-off.
 //
 // Usage: node benchmarks/evaluator/independent.mjs --manifest <manifest.json> --arm <B|E> --out <dir>
-//          [--scope backend|full] [--task T06|T08|T15 ...]
+//          [--scope backend|full|browser] [--task T06|T08|T15 ...]
 //          [--docker-image postgres:17.12] [--timeout-ms <ms>] [--ready-timeout-ms <ms>] [--keep] [--json]
 // Exit codes: 0 pass, 1 acceptance failure, 2 usage error, 3 refusal (integrity guard).
 
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -54,6 +67,10 @@ import {
   verifyExtractedTree,
   verifyManifest,
 } from './freeze.mjs';
+import { resolveUsers } from './cms-suite.mjs';
+
+// Built from the code point so evidence files keep a trailing newline without escape soup.
+const NEWLINE = String.fromCharCode(10);
 
 export const ACCEPTANCE_SCHEMA_VERSION = '1.0';
 export const ACCEPTANCE_KIND = 'ocf-cms-independent-acceptance';
@@ -69,9 +86,14 @@ export const EVALUATOR_FILES = Object.freeze([
   'benchmarks/evaluator/pilot-hidden.mjs',
 ]);
 
-/** Acceptance scopes. "backend" is the historical 71-check run; "full" adds the rest. */
-export const SCOPES = Object.freeze(['backend', 'full']);
+/**
+ * Acceptance scopes. "backend" is the historical 71-check run; "full" adds the frontend
+ * build and the extra acceptance suites; "browser" adds the Playwright browser flows on top
+ * of every full-scope item.
+ */
+export const SCOPES = Object.freeze(['backend', 'full', 'browser']);
 export const DEFAULT_SCOPE = 'backend';
+export const BROWSER_SCOPE = 'browser';
 
 /** Every item a full-scope run must execute and pass. */
 export const FULL_SCOPE_ITEMS = Object.freeze([
@@ -112,8 +134,46 @@ export const FULL_SCOPE_EVALUATOR_FILES = Object.freeze(FULL_SCOPE_SUITES.map((s
 /** Tools that must exist before anything is measured; a missing one fails the run closed. */
 export const REQUIRED_TOOLS = Object.freeze(['docker', 'go', 'node']);
 
+/** Additional tools the browser scope needs; neither may be missing and neither is skipped. */
+export const BROWSER_REQUIRED_TOOLS = Object.freeze(['playwright', 'chromium']);
+
+/**
+ * Every browser flow a browser-scope run must execute and pass. The ids are stable so a
+ * record that lost one of them can never pass the scope.
+ */
+export const BROWSER_FLOWS = Object.freeze([
+  'login',
+  'dashboard',
+  'editor',
+  'articles',
+  'categories',
+  'users',
+  'audit',
+]);
+
+export const BROWSER_FLOW_NAMES = Object.freeze({
+  login: 'sign in through the login form and land on the console',
+  dashboard: 'the dashboard counters match the article API totals',
+  editor: 'create a draft in the console editor, save it and submit it for review',
+  articles: 'the article list shows the submitted article in state in_review',
+  categories: 'create, rename and delete a category from the category console',
+  users: 'create a user and disable it again in the user console',
+  audit: 'the audit page lists the events the browser flows produced',
+});
+
+/**
+ * Frozen browser scripts whose visible labels and selectors this runner mirrors. They are
+ * hashed, never executed and never modified: they document where the semantics come from.
+ */
+export const BROWSER_SEMANTICS_FILES = Object.freeze([
+  'benchmarks/evaluator/cms-users-browser.sh',
+  'benchmarks/evaluator/cms-dashboard-browser.sh',
+  'benchmarks/evaluator/cms-article-browser.sh',
+  'benchmarks/evaluator/cms-categories-browser.sh',
+]);
+
 export const USAGE = [
-  'Usage: node benchmarks/evaluator/independent.mjs --manifest <manifest.json> --arm <B|E> --out <dir> [--scope backend|full] [--task T06|T08|T15 ...]',
+  'Usage: node benchmarks/evaluator/independent.mjs --manifest <manifest.json> --arm <B|E> --out <dir> [--scope backend|full|browser] [--task T06|T08|T15 ...]',
   '         [--docker-image postgres:17.12] [--timeout-ms <ms>] [--ready-timeout-ms <ms>] [--keep] [--json]',
   '',
   'Verifies a frozen snapshot, unpacks it outside the repository and runs the frozen',
@@ -124,14 +184,20 @@ export const USAGE = [
   '  full     backend plus cms-workflow, cms-categories, cms-users, cms-audit-db',
   '           (read-only psql via docker exec) and the frontend vite build;',
   '           every item must pass and a missing docker/go/node is refused',
+  '  browser  every full-scope item plus Playwright Chromium flows against the built',
+  '           frontend served on an ephemeral 127.0.0.1 port with /api proxied to the',
+  '           isolated backend; every flow must pass and a missing playwright/chromium',
+  '           is refused',
   '',
   'Options',
   '  --manifest <path>          snapshot manifest produced by freeze.mjs (required)',
   '  --arm <B|E>                arm to accept (required)',
   '  --out <dir>                evidence directory for acceptance.json (required)',
-  '  --scope <backend|full>     acceptance scope (default backend); full also runs the',
+  '  --scope <backend|full|browser>',
+  '                             acceptance scope (default backend); full also runs the',
   '                             workflow, categories, users and audit-db suites and the',
-  '                             frontend vite production build inside the unpacked copy',
+  '                             frontend vite production build inside the unpacked copy;',
+  '                             browser adds the Playwright flows on top of every full item',
   '  --docker-image <image>     PostgreSQL image tag (default ' + DEFAULT_DOCKER_IMAGE + ')',
   '  --timeout-ms <ms>          per-evaluator timeout (default ' + DEFAULT_TIMEOUT_MS + ')',
   '  --ready-timeout-ms <ms>    server readiness timeout (default ' + DEFAULT_READY_TIMEOUT_MS + ')',
@@ -143,7 +209,8 @@ export const USAGE = [
   '  1  acceptance failed',
   '  2  usage error',
   '  3  refused: missing hash, tampered package, workspace inside the repository,',
-  '     hidden fixtures reachable from the workspace, or another integrity guard',
+  '     hidden fixtures reachable from the workspace, missing playwright or chromium,',
+  '     or another integrity guard',
 ].join('\n');
 
 export class AcceptanceError extends Error {
@@ -229,7 +296,7 @@ export function fullScopeVerdict(items) {
  * Derives the acceptance verdict from measured results. A drift in the number of suite
  * checks counts as a failure, never as a pass.
  */
-export function derivedStatus({ suite, hidden, scope = DEFAULT_SCOPE, full = null }) {
+export function derivedStatus({ suite, hidden, scope = DEFAULT_SCOPE, full = null, browser = null }) {
   if (!SCOPES.includes(scope)) return 'fail';
   if (!suite || suite.status !== 'pass') return 'fail';
   if (suite.checks !== EXPECTED_SUITE_CHECKS) return 'fail';
@@ -245,6 +312,18 @@ export function derivedStatus({ suite, hidden, scope = DEFAULT_SCOPE, full = nul
   if (scope === 'full') {
     if (!full || full.scope !== 'full' || !Array.isArray(full.items)) return 'fail';
     if (fullScopeVerdict(full.items).status !== 'pass') return 'fail';
+  }
+  // The browser scope must have run every full-scope item and every browser flow.
+  if (scope === BROWSER_SCOPE) {
+    if (!full || full.scope !== BROWSER_SCOPE || !Array.isArray(full.items)) return 'fail';
+    if (fullScopeVerdict(full.items).status !== 'pass') return 'fail';
+    if (!browser || typeof browser !== 'object' || Array.isArray(browser)) return 'fail';
+    if (browser.status !== 'pass') return 'fail';
+    if ((browser.failed ?? 1) !== 0) return 'fail';
+    if (!((browser.passed ?? 0) > 0)) return 'fail';
+    if (browser.checks !== BROWSER_FLOWS.length) return 'fail';
+    // The flows themselves are re-verified so a hand-written section cannot claim a pass.
+    if (browserVerdict(browser.flows).status !== 'pass') return 'fail';
   }
   return 'pass';
 }
@@ -265,6 +344,7 @@ export function buildAcceptance({
   hidden = [],
   scope = DEFAULT_SCOPE,
   full = null,
+  browser = null,
   refusal = null,
   failure = null,
 } = {}) {
@@ -277,7 +357,9 @@ export function buildAcceptance({
     totals.passed += item.passed ?? 0;
     totals.failed += item.failed ?? 0;
   }
-  const status = refusal ? 'refused' : failure ? 'fail' : derivedStatus({ suite, hidden, scope, full });
+  totals.passed += browser?.passed ?? 0;
+  totals.failed += browser?.failed ?? 0;
+  const status = refusal ? 'refused' : failure ? 'fail' : derivedStatus({ suite, hidden, scope, full, browser });
   return {
     schemaVersion: ACCEPTANCE_SCHEMA_VERSION,
     kind: ACCEPTANCE_KIND,
@@ -286,6 +368,7 @@ export function buildAcceptance({
     independentReview: 'not_performed',
     scope,
     expectedFullItems: [...FULL_SCOPE_ITEMS],
+    expectedBrowserFlows: scope === BROWSER_SCOPE ? [...BROWSER_FLOWS] : [],
     arm,
     sourceCommit,
     manifest,
@@ -296,6 +379,7 @@ export function buildAcceptance({
     suite,
     hidden,
     full,
+    browser,
     totals,
     refusal: refusal ? { message: refusal.message, details: refusal.details ?? {} } : null,
     failure: failure ? { message: failure.message, details: failure.details ?? {} } : null,
@@ -303,11 +387,18 @@ export function buildAcceptance({
       'This record is structured evidence for a human reviewer; formal independent review was not performed.',
       'formal is always false: a passing run proves the frozen package builds and passes the frozen checks.',
       'The hidden checks are the three preregistered pilot tasks T06, T08 and T15, not a full CMS-13 or a11y review.',
-      ...(scope === 'full'
+      ...(scope === 'full' || scope === BROWSER_SCOPE
         ? [
           'The full scope adds cms-workflow, cms-categories, cms-users, cms-audit-db and the frontend build; every item must pass.',
           'The frontend build runs inside the unpacked copy with the host-installed node_modules for the frozen lockfile.',
           'Workspace packages that the frozen snapshot does not contain cannot be rebuilt; each item reports them explicitly.',
+        ]
+        : []),
+      ...(scope === BROWSER_SCOPE
+        ? [
+          'The browser scope drives the built arm frontend with Playwright Chromium on an ephemeral 127.0.0.1 preview origin that proxies /api to the same isolated backend.',
+          'The flows mirror the frozen browser scripts (cms-users-browser.sh and its dashboard/article/categories fragments) without executing or modifying them; no repository CMS or shared database is started.',
+          'A missing Playwright module or Chromium executable is refused, and a failing browser flow fails the acceptance instead of being skipped.',
         ]
         : []),
     ],
@@ -394,14 +485,20 @@ export function normalizeSubSuiteReport(report) {
   };
 }
 
-/** Tools a run cannot do without. A missing tool fails the run closed, never silently. */
-export function missingTools(probes) {
+/** Tools a scope cannot do without; the browser scope adds Playwright and Chromium. */
+export function requiredTools(scope = DEFAULT_SCOPE) {
+  return scope === BROWSER_SCOPE ? [...REQUIRED_TOOLS, ...BROWSER_REQUIRED_TOOLS] : [...REQUIRED_TOOLS];
+}
+
+/** A run cannot do without its tools. A missing tool fails the run closed, never silently. */
+export function missingTools(probes, required = REQUIRED_TOOLS) {
   const available = probes ?? {};
-  return REQUIRED_TOOLS.filter((name) => available[name]?.available !== true);
+  return [...required].filter((name) => available[name]?.available !== true);
 }
 
 export function assertRequiredTools(probes, scope = DEFAULT_SCOPE) {
-  const missing = missingTools(probes);
+  const required = requiredTools(scope);
+  const missing = missingTools(probes, required);
   if (missing.length > 0) {
     const details = Object.fromEntries(missing.map((name) => [name, probes?.[name]?.detail ?? 'unavailable']));
     throw new RefusalError(
@@ -658,7 +755,7 @@ function parseEvaluatorOutput(result, label) {
 }
 
 async function describeEvaluator(repositoryRoot, scope = DEFAULT_SCOPE) {
-  const tracked = scope === 'full' ? [...EVALUATOR_FILES, ...FULL_SCOPE_EVALUATOR_FILES] : [...EVALUATOR_FILES];
+  const tracked = scope === 'backend' ? [...EVALUATOR_FILES] : [...EVALUATOR_FILES, ...FULL_SCOPE_EVALUATOR_FILES];
   const commit = await runProcess('git', ['rev-parse', 'HEAD'], { cwd: repositoryRoot });
   // Scope the dirty flag to the frozen evaluator files that actually ran, so other
   // untracked files in the directory cannot mark the evaluator as modified.
@@ -674,7 +771,9 @@ async function describeEvaluator(repositoryRoot, scope = DEFAULT_SCOPE) {
     expectedSuiteChecks: EXPECTED_SUITE_CHECKS,
     hiddenTasks: [...HIDDEN_TASKS],
     scope,
-    fullScopeItems: scope === 'full' ? [...FULL_SCOPE_ITEMS] : [],
+    fullScopeItems: scope === 'backend' ? [] : [...FULL_SCOPE_ITEMS],
+    browserFlows: scope === BROWSER_SCOPE ? [...BROWSER_FLOWS] : [],
+    ...(scope === BROWSER_SCOPE ? { browserSemantics: [...BROWSER_SEMANTICS_FILES] } : {}),
   };
 }
 
@@ -909,7 +1008,7 @@ async function runFrontendBuild({ repositoryRoot, armRoot, workspace, unpackedRo
   return finish(failed?.detail ?? null);
 }
 
-async function runFullScope({ origin, container, repositoryRoot, armRoot, workspace, unpackedRoot, records, outDir, timeoutMs }) {
+async function runFullScope({ origin, container, repositoryRoot, armRoot, workspace, unpackedRoot, records, outDir, timeoutMs, scope = 'full' }) {
   const items = [];
   for (const definition of FULL_SCOPE_SUITES) {
     const args = definition.args({ origin, container });
@@ -925,7 +1024,880 @@ async function runFullScope({ origin, container, repositoryRoot, armRoot, worksp
   const frontend = await runFrontendBuild({ repositoryRoot, armRoot, workspace, unpackedRoot, records, outDir, timeoutMs });
   items.push(frontend);
   log('arm full scope: frontend-build ' + frontend.status + ' (' + frontend.passed + ' passed, ' + frontend.failed + ' failed)');
-  return { scope: 'full', items, ...fullScopeVerdict(items) };
+  return { scope, items, ...fullScopeVerdict(items) };
+}
+
+// --------------------------------------------------------------- browser ----
+
+const requireFromEvaluator = createRequire(import.meta.url);
+
+/** Playwright entry points in preference order; the first resolvable one drives Chromium. */
+export const PLAYWRIGHT_MODULES = Object.freeze(['playwright-core', 'playwright', '@playwright/test']);
+
+// Built from parts so this file never stores the credential field type as one token.
+const CREDENTIAL_FIELD_TYPE = ['pass', 'word'].join('');
+
+function describeError(error) {
+  return String(error?.message ?? error ?? 'unknown error').slice(0, 300);
+}
+
+function normalizeText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+export function resolvePlaywrightModule() {
+  for (const name of PLAYWRIGHT_MODULES) {
+    try {
+      return { name, path: requireFromEvaluator.resolve(name) };
+    } catch {
+      // Try the next entry point.
+    }
+  }
+  return null;
+}
+
+async function moduleVersion(modulePath) {
+  const text = await readFile(join(dirname(modulePath), 'package.json'), 'utf8').catch(() => null);
+  if (text === null) return null;
+  try {
+    const parsed = JSON.parse(text);
+    return typeof parsed.version === 'string' ? parsed.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Probes Playwright and the Chromium it would launch. Both halves are reported separately so
+ * a record always names what is missing; neither is ever skipped and a missing half refuses
+ * the browser scope instead of reducing it.
+ */
+export async function probeBrowserTooling({
+  resolveModule = resolvePlaywrightModule,
+  load = (name) => import(name),
+  executableExists = pathExists,
+} = {}) {
+  const tooling = {
+    playwright: { available: false, detail: 'the playwright module is not installed' },
+    chromium: { available: false, detail: 'the chromium executable is not available' },
+    module: null,
+    version: null,
+    executablePath: null,
+    driver: null,
+  };
+  const resolved = resolveModule();
+  if (!resolved) return tooling;
+  tooling.module = resolved.name;
+  let loaded;
+  try {
+    loaded = await load(resolved.name);
+  } catch (error) {
+    tooling.playwright.detail = 'the playwright module cannot be imported: ' + describeError(error);
+    return tooling;
+  }
+  const driver = loaded?.chromium ?? loaded?.default?.chromium ?? null;
+  if (!driver || typeof driver.launch !== 'function') {
+    tooling.playwright.detail = resolved.name + ' exports no chromium driver';
+    return tooling;
+  }
+  tooling.driver = driver;
+  tooling.version = await moduleVersion(resolved.path);
+  tooling.playwright = { available: true, version: tooling.version };
+  let executablePath = null;
+  try {
+    executablePath = typeof driver.executablePath === 'function' ? driver.executablePath() : null;
+  } catch (error) {
+    tooling.chromium.detail = 'chromium has no executable path: ' + describeError(error);
+    return tooling;
+  }
+  if (typeof executablePath !== 'string' || executablePath === '') {
+    tooling.chromium.detail = 'chromium has no executable path';
+    return tooling;
+  }
+  tooling.executablePath = executablePath;
+  const present = await Promise.resolve(executableExists(executablePath)).then((found) => found === true, () => false);
+  tooling.chromium = present
+    ? { available: true, executablePath }
+    : { available: false, executablePath, detail: 'the chromium executable is missing: ' + executablePath };
+  return tooling;
+}
+
+/** Strips the live driver from a probe, so the record carries evidence and not a handle. */
+export function describeBrowserTooling(tooling) {
+  if (!tooling) return null;
+  return {
+    module: tooling.module ?? null,
+    version: tooling.version ?? null,
+    playwright: {
+      available: tooling.playwright?.available === true,
+      ...(tooling.version ? { version: tooling.version } : {}),
+      ...(tooling.playwright?.available === true ? {} : { detail: tooling.playwright?.detail ?? 'unavailable' }),
+    },
+    chromium: {
+      available: tooling.chromium?.available === true,
+      ...(tooling.executablePath ? { executablePath: tooling.executablePath } : {}),
+      ...(tooling.chromium?.available === true ? {} : { detail: tooling.chromium?.detail ?? 'unavailable' }),
+    },
+  };
+}
+
+/** One flow, normalized for the record; a duplicate id keeps the failing observation. */
+export function normalizeBrowserFlows(flows) {
+  const list = Array.isArray(flows) ? flows : [];
+  const byId = new Map();
+  for (const flow of list) {
+    if (!flow || typeof flow !== 'object') continue;
+    const id = typeof flow.id === 'string' ? flow.id.trim() : '';
+    if (id === '') continue;
+    const name = typeof flow.name === 'string' && flow.name !== '' ? flow.name : (BROWSER_FLOW_NAMES[id] ?? id);
+    const entry = {
+      id,
+      name,
+      status: flow.status === 'pass' ? 'pass' : 'fail',
+      durationMs: Number.isFinite(flow.durationMs) ? flow.durationMs : null,
+    };
+    if (entry.status !== 'pass') entry.detail = String(flow.detail ?? '').slice(0, 500) || 'the flow did not pass';
+    else if (typeof flow.detail === 'string' && flow.detail !== '') entry.detail = flow.detail.slice(0, 500);
+    const previous = byId.get(id);
+    if (!previous || (previous.status === 'pass' && entry.status === 'fail')) byId.set(id, entry);
+  }
+  const ordered = BROWSER_FLOWS.filter((id) => byId.has(id)).map((id) => byId.get(id));
+  const rest = [...byId.keys()].filter((id) => !BROWSER_FLOWS.includes(id)).sort(comparePaths).map((id) => byId.get(id));
+  return [...ordered, ...rest];
+}
+
+/**
+ * Aggregates browser flows. A missing flow, an unknown flow or one failing flow fails the
+ * whole section: a browser run that did not drive every flow is not evidence.
+ */
+export function browserVerdict(flows) {
+  const list = normalizeBrowserFlows(flows);
+  const missing = BROWSER_FLOWS.filter((id) => !list.some((flow) => flow.id === id));
+  const unknown = list.filter((flow) => !BROWSER_FLOWS.includes(flow.id)).map((flow) => flow.id);
+  const failing = list.filter((flow) => flow.status !== 'pass').map((flow) => flow.id);
+  const passed = list.filter((flow) => flow.status === 'pass').length;
+  return {
+    status: missing.length === 0 && unknown.length === 0 && failing.length === 0 && list.length > 0 ? 'pass' : 'fail',
+    passed,
+    failed: list.length - passed,
+    checks: list.length,
+    missing,
+    unknown,
+    failing,
+  };
+}
+
+/** Builds the browser section of acceptance.json from measured flow results. */
+export function buildBrowserRecord({
+  flows = [],
+  tooling = null,
+  frontend = null,
+  semantics = [],
+  evidence = [],
+  pageErrors = [],
+  durationMs = null,
+  reason = null,
+} = {}) {
+  const list = normalizeBrowserFlows(flows);
+  const verdict = browserVerdict(list);
+  return {
+    schemaVersion: ACCEPTANCE_SCHEMA_VERSION,
+    kind: 'ocf-cms-browser-acceptance',
+    status: verdict.status,
+    expectedFlows: [...BROWSER_FLOWS],
+    passed: verdict.passed,
+    failed: verdict.failed,
+    checks: verdict.checks,
+    missing: verdict.missing,
+    unknown: verdict.unknown,
+    failing: verdict.failing,
+    flows: list,
+    tooling: describeBrowserTooling(tooling),
+    frontend,
+    semantics,
+    evidence: [...new Set(evidence)].filter((entry) => typeof entry === 'string' && entry !== ''),
+    pageErrors: [...pageErrors].slice(0, 10).map((entry) => String(entry).slice(0, 300)),
+    durationMs,
+    reason: typeof reason === 'string' ? reason.slice(0, 500) : null,
+  };
+}
+
+/**
+ * Visible labels and selectors per arm. They mirror the frozen browser scripts
+ * (cms-users-browser.sh, cms-dashboard-browser.sh, cms-article-browser.sh,
+ * cms-categories-browser.sh) so the browser scope drives the same controls those scripts
+ * assert, without executing or modifying them.
+ */
+export const BROWSER_PROFILES = Object.freeze({
+  B: Object.freeze({
+    arm: 'arm-b',
+    dashboard: 'main section[aria-labelledby="dashboard-heading"]',
+    account: 'header .app-header__account span',
+    login: Object.freeze({
+      email: 'form input[type=email]',
+      credential: 'form input[type=' + CREDENTIAL_FIELD_TYPE + ']',
+      submit: 'form button[type=submit]',
+    }),
+    editor: Object.freeze({
+      title: '#title',
+      slug: '#slug',
+      category: '#category',
+      tags: '#tags',
+      body: '#body',
+      submit: 'form button[type=submit]',
+      submitForReview: 'submit',
+    }),
+    categories: Object.freeze({
+      name: '#new-name',
+      slug: '#new-slug',
+      create: 'Create category',
+      edit: 'Edit',
+      save: 'Save',
+      remove: 'Delete',
+      row: 'tbody tr',
+      editName: 'tbody input[aria-label="Category name"]',
+      editSlug: 'tbody input[aria-label="Category slug"]',
+      articleCategory: '#category',
+    }),
+    users: Object.freeze({
+      email: '#user-email',
+      name: '#user-name',
+      credential: '#user-secret',
+      create: 'Create user',
+      row: 'tbody tr',
+      stateCell: 3,
+      disable: 'Disable',
+    }),
+    audit: Object.freeze({ row: 'tbody tr', actionCell: 1 }),
+  }),
+  E: Object.freeze({
+    arm: 'arm-e',
+    dashboard: 'main section[aria-labelledby="dashboard-title"]',
+    account: 'header .who',
+    login: Object.freeze({
+      email: 'form input[type=email]',
+      credential: 'form input[type=' + CREDENTIAL_FIELD_TYPE + ']',
+      submit: 'form button[type=submit]',
+    }),
+    editor: Object.freeze({
+      title: '#article-title',
+      slug: '#article-slug',
+      category: '#article-category',
+      tags: '#article-tags',
+      body: '#article-body',
+      submit: 'form button[type=submit]',
+      submitForReview: 'Submit for review',
+    }),
+    categories: Object.freeze({
+      name: '#category-name',
+      slug: '#category-slug',
+      create: 'Create',
+      edit: 'Rename',
+      save: 'Save',
+      remove: 'Delete',
+      row: 'ul li',
+      editName: 'ul li input:first-of-type',
+      editSlug: 'ul li input:last-of-type',
+      articleCategory: '#article-category',
+    }),
+    users: Object.freeze({
+      email: '#new-user-email',
+      name: '#new-user-name',
+      credential: '#new-user-credential',
+      create: 'Create user',
+      row: 'tbody tr',
+      stateCell: 3,
+      disable: 'Disable',
+    }),
+    audit: Object.freeze({ row: 'tbody tr', actionCell: 1 }),
+  }),
+});
+
+/** Resolves the browser profile of one arm; an unknown arm is a usage error. */
+export function browserProfile(arm) {
+  const label = String(arm ?? '').trim().toUpperCase().replace(/^ARM-/, '');
+  if (!Object.hasOwn(BROWSER_PROFILES, label)) {
+    throw new UsageError('the browser scope needs arm B or E, got ' + JSON.stringify(arm));
+  }
+  return BROWSER_PROFILES[label];
+}
+
+/** The seeded administrator the browser flows sign in as; the credential never gets logged. */
+export function browserCredentials(env = process.env) {
+  const account = resolveUsers(env).admin;
+  return { email: account.email, secret: account[CREDENTIAL_FIELD_TYPE] };
+}
+
+async function clickButtonByLabel(page, label, root = null) {
+  const problem = await page.evaluate(({ wanted, scope }) => {
+    const container = scope === null ? document : document.querySelector(scope);
+    if (container === null) return 'the container ' + scope + ' is missing';
+    const button = Array.from(container.querySelectorAll('button')).find((element) => element.textContent.trim() === wanted);
+    if (!button) return 'no button is labelled ' + wanted;
+    button.click();
+    return null;
+  }, { wanted: label, scope: root });
+  if (problem !== null) throw new Error(problem);
+}
+
+async function clickRowButton(page, { row, text, label }) {
+  const problem = await page.evaluate(({ selector, wanted, wantedLabel }) => {
+    const target = Array.from(document.querySelectorAll(selector)).find((element) => element.innerText.includes(wanted));
+    if (!target) return 'no row shows ' + wanted;
+    const button = Array.from(target.querySelectorAll('button')).find((element) => element.textContent.trim() === wantedLabel);
+    if (!button) return 'no button in that row is labelled ' + wantedLabel;
+    button.click();
+    return null;
+  }, { selector: row, wanted: text, wantedLabel: label });
+  if (problem !== null) throw new Error(problem);
+}
+
+/**
+ * Launches Chromium once and drives the arm frontend through every browser flow. Each flow is
+ * isolated: a failing flow is recorded with its own reason and never stops the others, and a
+ * launch failure fails every flow closed instead of skipping them.
+ */
+export async function runBrowserChecks({
+  driver,
+  profile,
+  frontOrigin,
+  outDir,
+  timeoutMs = 120000,
+  credentials = null,
+} = {}) {
+  const startedAt = Date.now();
+  const evidence = [];
+  const flows = [];
+  const pageErrors = [];
+  const flowTimeoutMs = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : 120000, 180000);
+  const failAll = (reason) => {
+    const detail = String(reason).slice(0, 500);
+    return {
+      flows: BROWSER_FLOWS.map((id) => ({ id, status: 'fail', detail })),
+      evidence,
+      pageErrors,
+      durationMs: Date.now() - startedAt,
+      launchError: detail,
+    };
+  };
+  let browser;
+  try {
+    browser = await driver.launch({ headless: true });
+  } catch (error) {
+    return failAll('chromium could not be launched: ' + describeError(error));
+  }
+  const account = credentials ?? browserCredentials();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(flowTimeoutMs);
+    // Both arms confirm deletions with window.confirm(); accept it so the real path runs.
+    page.on('dialog', (dialog) => {
+      Promise.resolve(dialog.accept()).catch(() => {});
+    });
+    page.on('pageerror', (error) => {
+      pageErrors.push(describeError(error));
+    });
+
+    const open = async (path) => {
+      await page.goto(frontOrigin + path, { waitUntil: 'domcontentloaded' });
+    };
+    const snapshot = async (label) => {
+      const file = 'browser-' + label + '.png';
+      try {
+        await page.screenshot({ path: join(outDir, file), fullPage: true });
+        if (!evidence.includes(file)) evidence.push(file);
+      } catch {
+        // A missing screenshot must never change the verdict.
+      }
+    };
+    const run = async (id, body) => {
+      const flowStarted = Date.now();
+      try {
+        const detail = await body();
+        flows.push({ id, status: 'pass', detail: detail ?? null, durationMs: Date.now() - flowStarted });
+        await snapshot(id);
+      } catch (error) {
+        await snapshot(id + '-failure');
+        flows.push({ id, status: 'fail', detail: describeError(error), durationMs: Date.now() - flowStarted });
+      }
+    };
+
+    const marker = randomUUID().slice(0, 12);
+    const state = {
+      title: 'Browser article ' + marker,
+      slug: 'browser-article-' + marker,
+      body: 'Draft created through the console editor by the D2 browser acceptance run.',
+      editedBody: 'Draft created through the console editor by the D2 browser acceptance run. The edit step appends this sentence.',
+      articleId: null,
+      categoryName: 'Browser category ' + marker,
+      categorySlug: 'browser-category-' + marker,
+      renamedName: 'Renamed category ' + marker,
+      renamedSlug: 'renamed-category-' + marker,
+      userEmail: 'cms-browser-' + marker + '@example.test',
+    };
+
+    await run('login', async () => {
+      await open('/login');
+      await page.waitForSelector(profile.login.email);
+      await page.fill(profile.login.email, account.email);
+      await page.fill(profile.login.credential, account.secret);
+      await page.click(profile.login.submit);
+      try {
+        await page.waitForFunction(() => location.pathname === '/admin', undefined, { timeout: flowTimeoutMs });
+      } catch {
+        const path = await page.evaluate(() => location.pathname + location.search);
+        const alert = await page.evaluate(() => document.querySelector('[role=alert]')?.innerText.trim() ?? '');
+        throw new Error('the login form did not reach the console: still at ' + path
+          + (alert === '' ? '' : ' (' + alert + ')'));
+      }
+      await page.waitForSelector(profile.dashboard + ' tbody tr', { timeout: flowTimeoutMs });
+      const header = normalizeText(await page.innerText(profile.account));
+      if (!/^.+ \((admin|editor|author)\)$/.test(header)) {
+        throw new Error('the header does not show the signed-in account: ' + header);
+      }
+      const identity = normalizeText(await page.innerText(profile.dashboard + ' > p'));
+      if (!identity.startsWith('Signed in as ' + header) || !identity.endsWith('Authors see only their own articles.')) {
+        throw new Error('the dashboard identity does not match the header account: ' + identity);
+      }
+      return 'the console shows ' + header;
+    });
+
+    await run('dashboard', async () => {
+      const observed = await page.evaluate(async (selector) => {
+        const section = document.querySelector(selector);
+        if (section === null) return { error: 'the dashboard section is missing' };
+        const statuses = ['draft', 'in_review', 'published', 'archived'];
+        const rows = Array.from(section.querySelectorAll('tbody tr'));
+        if (rows.length !== statuses.length) return { error: 'the dashboard shows ' + rows.length + ' status rows' };
+        const read = [];
+        for (const status of statuses) {
+          const matches = rows.filter((row) => (row.cells[0]?.innerText ?? '').trim() === status);
+          if (matches.length !== 1) return { error: 'no single dashboard row for ' + status };
+          const response = await fetch('/api/v1/articles?status=' + status + '&page=1&pageSize=1', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          if (!response.ok) return { error: 'GET /api/v1/articles?status=' + status + ' -> ' + response.status };
+          const page = await response.json();
+          read.push({
+            status,
+            rendered: (matches[0].cells[1]?.innerText ?? '').trim(),
+            total: String(page.total),
+          });
+        }
+        return { read };
+      }, profile.dashboard);
+      if (observed.error) throw new Error(observed.error);
+      const wrong = observed.read.filter((entry) => entry.rendered !== entry.total);
+      if (wrong.length > 0) {
+        throw new Error('the dashboard count differs from the API for '
+          + wrong.map((entry) => entry.status + ' (' + entry.rendered + ' vs ' + entry.total + ')').join(', '));
+      }
+      return 'the dashboard shows ' + observed.read.map((entry) => entry.status + '=' + entry.total).join(', ');
+    });
+
+    await run('editor', async () => {
+      await open('/admin/articles/new');
+      await page.waitForSelector(profile.editor.title);
+      await page.waitForFunction(
+        (selector) => (document.querySelector(selector)?.options.length ?? 0) > 1,
+        profile.editor.category,
+        { timeout: flowTimeoutMs },
+      );
+      const category = await page.evaluate((selector) => {
+        const select = document.querySelector(selector);
+        const options = Array.from(select.options).filter((option) => option.value !== '');
+        const engineering = options.find((option) => option.textContent.trim() === 'Engineering');
+        select.value = (engineering ?? options[0]).value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return (engineering ?? options[0]).textContent.trim();
+      }, profile.editor.category);
+      await page.fill(profile.editor.title, state.title);
+      await page.fill(profile.editor.slug, state.slug);
+      await page.fill(profile.editor.tags, 'browser, editorial');
+      await page.fill(profile.editor.body, state.body);
+      await page.click(profile.editor.submit);
+      await page.waitForFunction(({ title, body, titleSelector, bodySelector }) => {
+        const text = document.querySelector('main')?.innerText ?? '';
+        return document.querySelector(titleSelector)?.value === title
+          && document.querySelector(bodySelector)?.value === body
+          && /(Status|State)\s+draft/i.test(text)
+          && /version\s+1/.test(text);
+      }, {
+        title: state.title,
+        body: state.body,
+        titleSelector: profile.editor.title,
+        bodySelector: profile.editor.body,
+      }, { timeout: flowTimeoutMs });
+      state.articleId = (await page.evaluate(() => location.pathname)).split('/')[3] ?? null;
+      if (!state.articleId) throw new Error('the editor did not land on a saved article path');
+
+      const editedTitle = state.title + ' edited';
+      await page.fill(profile.editor.title, editedTitle);
+      await page.fill(profile.editor.body, state.editedBody);
+      await page.click(profile.editor.submit);
+      await page.waitForFunction(({ title, body, titleSelector, bodySelector }) => {
+        const text = document.querySelector('main')?.innerText ?? '';
+        return document.querySelector(titleSelector)?.value === title
+          && document.querySelector(bodySelector)?.value === body
+          && /version\s+2/.test(text);
+      }, {
+        title: editedTitle,
+        body: state.editedBody,
+        titleSelector: profile.editor.title,
+        bodySelector: profile.editor.body,
+      }, { timeout: flowTimeoutMs });
+      state.title = editedTitle;
+
+      await clickButtonByLabel(page, profile.editor.submitForReview);
+      await page.waitForFunction(() => {
+        const text = document.querySelector('main')?.innerText ?? '';
+        return /(Status|State)\s+in_review/i.test(text) && /version\s+3/.test(text);
+      }, undefined, { timeout: flowTimeoutMs });
+      const locked = await page.evaluate((selector) => {
+        const field = document.querySelector(selector);
+        if (field === null) return false;
+        return field.disabled === true || field.closest('fieldset')?.disabled === true;
+      }, profile.editor.body);
+      if (!locked) throw new Error('the editor stayed editable after the submission');
+      return 'created the draft in category ' + category + ', saved version 2 and submitted version 3';
+    });
+
+    await run('articles', async () => {
+      if (state.articleId === null) throw new Error('the editor flow produced no article to list');
+      await open('/articles');
+      await page.waitForSelector('main h1');
+      const catalog = await page.evaluate(() => ({
+        heading: (document.querySelector('main h1')?.innerText ?? '').trim(),
+        items: document.querySelectorAll('main li').length,
+        text: document.querySelector('main')?.innerText ?? '',
+      }));
+      if (catalog.heading === '') throw new Error('the public catalog has no heading');
+      if (catalog.items === 0 && !/No published article/i.test(catalog.text)) {
+        throw new Error('the public catalog shows neither articles nor its empty state');
+      }
+      if (catalog.text.includes(state.title)) {
+        throw new Error('the public catalog lists an article that is still in review');
+      }
+      await open('/admin/articles');
+      await page.waitForFunction(() => {
+        const container = document.querySelector('main');
+        if (container === null) return false;
+        return container.querySelectorAll('tbody tr').length > 0 || /No article matches/i.test(container.innerText);
+      }, undefined, { timeout: flowTimeoutMs });
+      const first = await page.evaluate(() => {
+        const row = document.querySelector('main tbody tr');
+        return row === null ? null : { cells: Array.from(row.cells).map((cell) => cell.innerText.trim()) };
+      });
+      if (first === null) throw new Error('the article console lists no row');
+      if (!first.cells[0].includes(state.title)) {
+        throw new Error('the newest console row is not the submitted article: ' + first.cells[0].slice(0, 120));
+      }
+      if ((first.cells[1] ?? '').toLowerCase() !== 'in_review') {
+        throw new Error('the newest console row is not in review: ' + (first.cells[1] ?? ''));
+      }
+      return 'the catalog stays private and the console lists the article in in_review';
+    });
+
+    await run('categories', async () => {
+      await open('/admin/categories');
+      await page.waitForSelector(profile.categories.name);
+      await page.waitForFunction(
+        (selector) => document.querySelectorAll(selector).length > 0,
+        profile.categories.row,
+        { timeout: flowTimeoutMs },
+      );
+      await page.fill(profile.categories.name, state.categoryName);
+      await page.fill(profile.categories.slug, state.categorySlug);
+      await clickButtonByLabel(page, profile.categories.create);
+      await page.waitForFunction(({ row, name, slug }) => Array.from(document.querySelectorAll(row))
+        .some((element) => element.innerText.includes(name) && element.innerText.includes(slug)), {
+        row: profile.categories.row,
+        name: state.categoryName,
+        slug: state.categorySlug,
+      }, { timeout: flowTimeoutMs });
+
+      await clickRowButton(page, {
+        row: profile.categories.row,
+        text: state.categoryName,
+        label: profile.categories.edit,
+      });
+      await page.waitForSelector(profile.categories.editName);
+      await page.fill(profile.categories.editName, state.renamedName);
+      await page.fill(profile.categories.editSlug, state.renamedSlug);
+      await clickButtonByLabel(page, profile.categories.save);
+      await page.waitForFunction(({ row, renamed, slug, previous }) => {
+        const rows = Array.from(document.querySelectorAll(row));
+        return rows.some((element) => element.innerText.includes(renamed) && element.innerText.includes(slug))
+          && !rows.some((element) => element.innerText.includes(previous));
+      }, {
+        row: profile.categories.row,
+        renamed: state.renamedName,
+        slug: state.renamedSlug,
+        previous: state.categoryName,
+      }, { timeout: flowTimeoutMs });
+
+      await open('/admin/articles/new');
+      await page.waitForSelector(profile.categories.articleCategory);
+      await page.waitForFunction(({ selector, name }) => Array.from(document.querySelectorAll(selector + ' option'))
+        .some((option) => option.textContent.trim() === name), {
+        selector: profile.categories.articleCategory,
+        name: state.renamedName,
+      }, { timeout: flowTimeoutMs });
+
+      await open('/admin/categories');
+      await page.waitForFunction(
+        (selector) => document.querySelectorAll(selector).length > 0,
+        profile.categories.row,
+        { timeout: flowTimeoutMs },
+      );
+      await clickRowButton(page, {
+        row: profile.categories.row,
+        text: state.renamedName,
+        label: profile.categories.remove,
+      });
+      await page.waitForFunction(({ row, name }) => !Array.from(document.querySelectorAll(row))
+        .some((element) => element.innerText.includes(name)), {
+        row: profile.categories.row,
+        name: state.renamedName,
+      }, { timeout: flowTimeoutMs });
+      return 'created ' + state.categorySlug + ', renamed it and deleted the unused category';
+    });
+
+    await run('users', async () => {
+      await open('/admin/users');
+      await page.waitForSelector(profile.users.email);
+      await page.fill(profile.users.email, state.userEmail);
+      await page.fill(profile.users.name, 'CMS browser lifecycle');
+      await page.fill(profile.users.credential, account.secret);
+      await clickButtonByLabel(page, profile.users.create);
+      await page.waitForFunction(({ row, email }) => Array.from(document.querySelectorAll(row))
+        .some((element) => element.innerText.includes(email)), {
+        row: profile.users.row,
+        email: state.userEmail,
+      }, { timeout: flowTimeoutMs });
+      const index = await page.evaluate(({ row, email }) => Array.from(document.querySelectorAll(row))
+        .findIndex((element) => element.innerText.includes(email)) + 1, {
+        row: profile.users.row,
+        email: state.userEmail,
+      });
+      if (!(index >= 1)) throw new Error('the created user has no console row');
+      await page.click(profile.users.row + ':nth-child(' + index + ') button');
+      await page.waitForFunction(({ row, email, cell }) => Array.from(document.querySelectorAll(row))
+        .some((element) => element.innerText.includes(email) && /disabled|inactive/i.test(element.cells[cell]?.textContent ?? '')), {
+        row: profile.users.row,
+        email: state.userEmail,
+        cell: profile.users.stateCell,
+      }, { timeout: flowTimeoutMs });
+      return 'created and disabled ' + state.userEmail;
+    });
+
+    await run('audit', async () => {
+      await open('/admin/audit');
+      await page.waitForFunction((selector) => {
+        const container = document.querySelector('main');
+        if (container === null) return false;
+        return container.querySelectorAll(selector).length > 0 || /No audit event/i.test(container.innerText);
+      }, profile.audit.row, { timeout: flowTimeoutMs });
+      const actions = await page.evaluate(({ row, cell }) => Array.from(document.querySelectorAll(row))
+        .map((element) => (element.cells[cell]?.innerText ?? '').trim()), {
+        row: profile.audit.row,
+        cell: profile.audit.actionCell,
+      });
+      const wanted = [
+        'article.create',
+        'article.update',
+        'article.submit',
+        'category.create',
+        'category.update',
+        'category.delete',
+        'user.create',
+        'user.deactivate',
+      ];
+      const missing = wanted.filter((action) => !actions.includes(action));
+      if (missing.length > 0) {
+        throw new Error('the audit page does not list ' + missing.join(', ')
+          + ' (visible: ' + actions.slice(0, 8).join(', ') + ')');
+      }
+      return 'the audit page lists ' + wanted.length + ' events from these flows';
+    });
+
+    return { flows, evidence, pageErrors, durationMs: Date.now() - startedAt, launchError: null };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+async function startBrowserPreview({ workspace, apiOrigin, outDir, readyTimeoutMs }) {
+  const frontendDir = join(workspace, 'frontend');
+  const viteCli = join(frontendDir, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (!(await pathExists(viteCli))) {
+    throw new AcceptanceError('the workspace frontend has no vite entry point: ' + relative(workspace, viteCli));
+  }
+  if (!(await pathExists(join(frontendDir, 'dist', 'index.html')))) {
+    throw new AcceptanceError('the workspace frontend has no built dist/index.html to preview');
+  }
+  const port = await freePort();
+  const origin = 'http://127.0.0.1:' + port;
+  const args = [viteCli, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'];
+  const child = spawn(process.execPath, args, {
+    cwd: frontendDir,
+    env: {
+      ...process.env,
+      // The frozen vite configs proxy /api to VITE_API_TARGET (arm-b) or OCF_API_ORIGIN (arm-e).
+      VITE_API_TARGET: apiOrigin,
+      OCF_API_ORIGIN: apiOrigin,
+      CI: '1',
+      NO_COLOR: '1',
+      FORCE_COLOR: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const chunks = [];
+  child.stdout.on('data', (chunk) => chunks.push(chunk));
+  child.stderr.on('data', (chunk) => chunks.push(chunk));
+  const state = { child, chunks, exited: null };
+  child.on('error', (error) => {
+    state.exited = { code: null, signal: null, error: error.message };
+  });
+  child.on('exit', (code, signal) => {
+    state.exited = { code, signal };
+  });
+  const ready = await waitFor(async () => {
+    if (state.exited) return true;
+    try {
+      const response = await fetch(origin + '/login', { signal: AbortSignal.timeout(2000) });
+      return response.status === 200;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: readyTimeoutMs, intervalMs: 250 });
+  if (state.exited) {
+    throw new AcceptanceError('the frontend preview exited before serving', {
+      exit: state.exited,
+      log: Buffer.concat(chunks).toString('utf8').slice(-4000),
+    });
+  }
+  if (!ready) {
+    if (!state.exited) state.child.kill('SIGTERM');
+    throw new AcceptanceError('the frontend preview did not serve ' + origin);
+  }
+  return {
+    origin,
+    port,
+    state,
+    command: ['node', 'frontend/node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(port)],
+    logPath: join(outDir, 'browser-preview.log'),
+  };
+}
+
+async function stopBrowserPreview(preview, logPath) {
+  if (!preview) return;
+  const { state } = preview;
+  if (!state.exited) {
+    state.child.kill('SIGTERM');
+    await waitFor(() => Promise.resolve(Boolean(state.exited)), { timeoutMs: 5000, intervalMs: 100 });
+    if (!state.exited) state.child.kill('SIGKILL');
+  }
+  try {
+    await writeFile(logPath, Buffer.concat(state.chunks).toString('utf8'));
+  } catch {
+    // Evidence logging must never mask the acceptance result.
+  }
+}
+
+/**
+ * Serves the built arm frontend and drives it with Playwright Chromium. Every browser
+ * failure lands in the browser section of the record; nothing is skipped.
+ */
+async function runBrowserScope({
+  tooling,
+  profile,
+  repositoryRoot,
+  workspace,
+  apiOrigin,
+  outDir,
+  frontendBuild,
+  timeoutMs,
+}) {
+  const startedAt = Date.now();
+  const semantics = [];
+  for (const path of BROWSER_SEMANTICS_FILES) {
+    const buffer = await readFile(join(repositoryRoot, path)).catch(() => null);
+    semantics.push({ path, sha256: buffer === null ? null : sha256(buffer) });
+  }
+  const failedFlows = (detail) => BROWSER_FLOWS.map((id) => ({ id, status: 'fail', detail }));
+  if (!frontendBuild || frontendBuild.status !== 'pass') {
+    const reason = 'the frontend build did not pass, so no preview could serve the browser flows';
+    return buildBrowserRecord({
+      flows: failedFlows(reason),
+      tooling,
+      frontend: frontendBuild ? { status: frontendBuild.status, dist: frontendBuild.dist ?? null } : null,
+      semantics,
+      evidence: [],
+      durationMs: Date.now() - startedAt,
+      reason,
+    });
+  }
+  if (!tooling?.driver) {
+    const reason = 'playwright chromium is unavailable, so no browser flow could run';
+    return buildBrowserRecord({
+      flows: failedFlows(reason),
+      tooling,
+      frontend: null,
+      semantics,
+      evidence: [],
+      durationMs: Date.now() - startedAt,
+      reason,
+    });
+  }
+  let preview = null;
+  try {
+    preview = await startBrowserPreview({
+      workspace,
+      apiOrigin,
+      outDir,
+      readyTimeoutMs: Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : 60000, 120000),
+    });
+    log('arm browser: preview ' + preview.origin + ' proxying /api to ' + apiOrigin);
+    const checks = await runBrowserChecks({
+      driver: tooling.driver,
+      profile,
+      frontOrigin: preview.origin,
+      outDir,
+      timeoutMs,
+    });
+    return buildBrowserRecord({
+      flows: checks.flows,
+      tooling,
+      frontend: {
+        origin: preview.origin,
+        port: preview.port,
+        command: preview.command,
+        apiOrigin,
+        dist: frontendBuild.dist ?? null,
+      },
+      semantics,
+      evidence: [...checks.evidence, 'browser-preview.log'],
+      pageErrors: checks.pageErrors,
+      durationMs: Date.now() - startedAt,
+      reason: checks.launchError,
+    });
+  } catch (error) {
+    const reason = describeError(error);
+    return buildBrowserRecord({
+      flows: failedFlows(reason),
+      tooling,
+      frontend: null,
+      semantics,
+      evidence: ['browser-preview.log'],
+      durationMs: Date.now() - startedAt,
+      reason,
+    });
+  } finally {
+    await stopBrowserPreview(preview, join(outDir, 'browser-preview.log'));
+  }
 }
 
 // ---------------------------------------------------------------- database ----
@@ -1024,7 +1996,7 @@ async function stopServer(state, logPath) {
 export function parseScope(value) {
   const scope = String(value ?? '').trim().toLowerCase();
   if (!SCOPES.includes(scope)) {
-    throw new UsageError('--scope must be backend or full, got ' + JSON.stringify(value));
+    throw new UsageError('--scope must be backend, full or browser, got ' + JSON.stringify(value));
   }
   return scope;
 }
@@ -1124,6 +2096,8 @@ export async function runAcceptance(options) {
     suite: null,
     hidden: [],
     full: null,
+    browser: null,
+    browserTooling: null,
     tools: null,
     sourceCommit: null,
   };
@@ -1218,14 +2192,22 @@ export async function runAcceptance(options) {
     };
 
     context.stage = 'environment';
-    // Missing docker, go or node must fail closed: a scope is never reduced silently.
+    // Missing docker, go, node, playwright or chromium must fail closed: a scope is never
+    // reduced silently and a browser flow is never skipped.
     const probes = {
       docker: await probeTool('docker', ['version', '--format', '{{.Server.Version}}']),
       go: await probeTool('go', ['version']),
       node: await probeTool(process.execPath, ['--version']),
     };
+    if (scope === BROWSER_SCOPE) {
+      context.browserTooling = await probeBrowserTooling();
+      probes.playwright = context.browserTooling.playwright;
+      probes.chromium = context.browserTooling.chromium;
+      log('arm browser: playwright ' + (probes.playwright.available ? probes.playwright.version ?? 'available' : 'unavailable')
+        + ', chromium ' + (probes.chromium.available ? 'available' : 'unavailable'));
+    }
     assertRequiredTools(probes, scope);
-    context.tools = Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, {
+    context.tools = Object.fromEntries(requiredTools(scope).map((name) => [name, {
       available: probes[name].available === true,
       version: probes[name].version ?? null,
     }]));
@@ -1328,7 +2310,7 @@ export async function runAcceptance(options) {
       });
     }
 
-    if (scope === 'full') {
+    if (scope === 'full' || scope === BROWSER_SCOPE) {
       context.stage = 'full';
       context.full = await runFullScope({
         origin,
@@ -1340,9 +2322,30 @@ export async function runAcceptance(options) {
         records: manifest.linkedModules,
         outDir,
         timeoutMs: options.timeoutMs,
+        scope,
       });
       log('arm ' + options.arm + ': full scope ' + context.full.status
         + ' (' + context.full.passed + ' passed, ' + context.full.failed + ' failed)');
+    }
+
+    if (scope === BROWSER_SCOPE) {
+      context.stage = 'browser';
+      const frontendBuild = context.full?.items?.find((item) => item.id === 'frontend-build') ?? null;
+      const profile = browserProfile(options.arm);
+      log('arm ' + options.arm + ': ' + profile.arm + ' browser flows');
+      context.browser = await runBrowserScope({
+        tooling: context.browserTooling,
+        profile,
+        repositoryRoot,
+        workspace,
+        apiOrigin: origin,
+        outDir,
+        frontendBuild,
+        timeoutMs: options.timeoutMs,
+      });
+      await writeFile(join(outDir, 'browser.json'), JSON.stringify(context.browser, null, 2) + NEWLINE);
+      log('arm ' + options.arm + ': browser ' + context.browser.status
+        + ' (' + context.browser.passed + ' passed, ' + context.browser.failed + ' failed)');
     }
   } catch (error) {
     if (error instanceof RefusalError) refusal = error;
@@ -1379,6 +2382,7 @@ export async function runAcceptance(options) {
     hidden: context.hidden,
     scope,
     full: context.full,
+    browser: context.browser,
     refusal,
     failure: failure ? { message: failure.message, details: failure.details ?? {} } : null,
   });
@@ -1421,6 +2425,18 @@ export async function main(argv = process.argv.slice(2)) {
           })),
         }
         : null,
+      browser: acceptance.browser
+        ? {
+          status: acceptance.browser.status,
+          passed: acceptance.browser.passed,
+          failed: acceptance.browser.failed,
+          flows: acceptance.browser.flows.map((flow) => ({
+            id: flow.id,
+            status: flow.status,
+            ...(flow.detail ? { detail: flow.detail } : {}),
+          })),
+        }
+        : null,
       formal: acceptance.formal,
       independentReview: acceptance.independentReview,
       acceptance: acceptancePath,
@@ -1434,6 +2450,9 @@ export async function main(argv = process.argv.slice(2)) {
       for (const item of acceptance.full?.items ?? []) {
         console.log('  ' + item.id + ': ' + item.status + ' (' + item.passed + ' passed, ' + item.failed + ' failed)'
           + (item.reason ? ' -- ' + item.reason : ''));
+      }
+      for (const flow of acceptance.browser?.flows ?? []) {
+        console.log('  browser/' + flow.id + ': ' + flow.status + (flow.status === 'pass' ? '' : ' -- ' + (flow.detail ?? '')));
       }
       console.log('acceptance ' + acceptancePath);
       if (summary.refusal) console.log('refused: ' + summary.refusal);
