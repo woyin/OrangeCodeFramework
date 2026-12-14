@@ -185,7 +185,8 @@ M3 核查期间定位并修复的缺陷：
 - 新增 `benchmarks/analysis/pilot-report.mjs`：把 18 次 Pilot 记录汇总为确定性 `report.json` 与 `report.md`（按 arm/task 的通过率、费用、token 与墙钟分位、失败清单）。实跑：18 次 17 通过、$2.020565，token p50 4,525,884 / p95 7,670,622，18 次均超声明 token 上限；缓存输入 token 在证据中缺失，报告写 `null`，不用 0 代替。报告只作描述性统计。
 - 新增 `benchmarks/analysis/stage2-e3.mjs`：E3 消融脚手架，24 cell（T06/T08/T13/T15 × 3 reps × E/E-no-context），固定种子、路径仓库外。实跑：plan 生成 24 cell；E 与 E-no-context 各 prepare 一次并记录差异哈希；accept 真实 PostgreSQL 跑 T06/T08/T13，T08 在未实施基线上失败属预期，T13 因隐藏用例缺失记 `not_covered`。消融只能由工作区入口与记录策略强制，宿主直接调用仓库 CLI 仍可绕过，属工具层固有边界。
 - 新增 `benchmarks/analysis/stage2-qualify.mjs`：从 B/E acceptance 与 D2 manifest 生成未签署资格 draft（`formal:false`、`signed:false`、`reviewer:null`），并校验签署记录与 draft 哈希一致。实跑：draft 覆盖 B/E，验证未签署 draft 被拒（7 项原因，退出 3）。工具不写 `signed:true`，签名非密码学签名，评审者身份仍需人工核实。
-- 测试：`corepack pnpm test:m0` 542/542。
+- `stage2-run.mjs` 新增 `execute`：四道门禁全部通过后才动态加载 provider 并执行单个 cell，写 `receipt.json`；`--dry-run` 只校验门禁与 cell。实跑：`--dry-run` 4/4 门禁通过且未加载 provider；不存在的 cell 退出 3。限制：`runLivePilot` 目前只接受冻结 pilot 矩阵的 runId，非该矩阵的 Stage-2 cell 会在 receipt 中如实失败，不回退或跳过。
+- 测试：`corepack pnpm test:m0` 547/547。
 - 仍未具备：外部独立评审签署、模型/单价冻结记录、预算批准文件。缺一项即拒绝进入 Stage-2。
 
 ## M6 证据（基准脚手架、真实运行时负载与离线报告）
