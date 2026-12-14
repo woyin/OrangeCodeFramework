@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "stage2-budget-approval",
+  "approved": false,
+  "approvedBy": null,
+  "approvedAt": null,
+  "planId": null,
+  "limits": {
+    "tokenCeilingTotal": null,
+    "toolCallCeilingTotal": null,
+    "wallSecondsTotal": null,
+    "usdCeiling": null
+  },
+  "notes": "UNSIGNED EXAMPLE TEMPLATE（未签署示例模板）：未签署，不可作为门禁输入。approved、approvedBy、planId 与四项上限须由项目负责人按 stage2-plan 生成的真实 planId 与上限填写，usdCeiling 不得超过冻结的 100 美元信封。stage2-records 以退出码 3 拒绝本文件。"
+}

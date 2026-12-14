@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "kind": "stage2-qualification",
+  "formal": false,
+  "independentReview": {
+    "signed": false,
+    "signedBy": null,
+    "role": "external-reviewer (unsigned example)",
+    "signedAt": null,
+    "selfProduced": false
+  },
+  "arms": [
+    "B",
+    "E"
+  ],
+  "citations": {
+    "d2Manifest": {
+      "path": "benchmarks/snapshots/<snapshot-id>/manifest.json",
+      "sha256": null
+    },
+    "acceptance": []
+  },
+  "notes": "UNSIGNED EXAMPLE TEMPLATE（未签署示例模板）：未签署，不可作为门禁输入。本文件只展示字段结构；formal、independentReview 的签署与签署人、D2 manifest 的 64 位 sha256，以及 B 与 E 各一份 acceptance 引用都必须由外部评审者依据真实签署补齐。stage2-records 以退出码 3 拒绝本文件。"
+}

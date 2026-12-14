@@ -1,6 +1,6 @@
 # 开发状态
 
-已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本地 M0 回归 334/334、浏览器覆盖率回归 11/11，B/E CMS 公开资格检查各 71/71。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。P1 复核以 DeepSeek V4.1 flash（thinking medium）完成全部 18 次，17 次通过、1 次实现失败，模型回执合计 $2.0206。D2 独立验收工具链已冻结 B/E 快照并以 71/71 通过，但 `formal:false`，独立评审未进行。D3 Stage-2 计划生成 102 个 cell，4 道门禁中仅 D2 manifest 通过，其余 3 道按设计拒绝。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu、macos 和 windows 上通过。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
+已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本轮本地复验 `corepack pnpm test:m0` 通过 547/547（退出 0，`.ocf/readme-round/m0.log`），此前记录为 334/334；浏览器覆盖率回归最近一次记录为 11/11（`.ocf/sol-suite-TgpqUJB1/`，本轮未复跑）；B/E CMS 公开资格检查各 71/71（历史收据见 M4 段）。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。P1 复核以 DeepSeek V4.1 flash（thinking medium）完成全部 18 次，17 次通过、1 次实现失败，模型回执合计 $2.0206。D2 独立验收工具链已冻结 B/E 快照 `benchmarks/snapshots/cms-fc22abda2388/`（源提交 `fc22abd`）：full scope 两臂各 116/116 通过、`dependencyProvenance` 为 `verified`；browser scope 只在旧快照上跑过（`cms-8ba4ac76fb32` 两臂各 123、`f16723e` 快照 B 123 / E 125 且 browser 7/7），新快照尚无 browser 收据；全部 `formal:false`、`independentReview:"not_performed"`，独立评审未进行。D3 Stage-2 计划生成 102 个 cell，4 道门禁中仅 D2 manifest 通过，其余 3 道按设计拒绝；`docs/templates/` 的三份未签署记录模板被 `stage2-records` 与 `stage2-run --dry-run` 拒绝并退出 3。当前阻塞记为 Q1–Q4（见文末「本轮补记」）。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu、macos 和 windows 上通过。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
 
 ## M0 交付
 
@@ -171,6 +171,7 @@ M3 核查期间定位并修复的缺陷：
 - 实跑：backend scope 下 B 与 E 各 `71/71`（`.ocf/d2-accept-keaJd7k1/`）；full scope 下 B 与 E 均 `status=pass`（`.ocf/d2-freeze2-bc645fd9b08b/arm-{B,E}/acceptance.json`）。
 - 快照新增 `dependencyProvenance`：记录根 `pnpm-lock.yaml` 哈希、`packageManager` 版本与各链接模块的依赖声明；验收时校验宿主 lock 与声明未漂移、所需 `node_modules` 存在，不一致即失败关闭。最新快照 `cms-fc22abda2388` 的 full scope 两臂各 116 项通过，provenance `verified`（`.ocf/d2/cms-fc22abda2388/`）。旧快照保留，缺 provenance 时记 `not_recorded` 而非伪造通过。
 - 新增 `--scope browser`：在隔离实例上构建前端、随机端口预览并代理 API，用 Playwright Chromium 执行登录、仪表盘、文章提交、分类增删改、用户创建停用与审计 7 条流程。实跑 B 与 E 均 `status=pass`、browser `7/7`（`.ocf/d2-browser-lmgpawjh/`）；汇总 passed 为 B 123、E 125，差异来自 `cms-users` 并发停用竞态产生的 1–3 条 `unverified` 观测，既不计通过也不计失败。
+- browser scope 后续补记：在 `cms-8ba4ac76fb32` 上复跑，两臂均 `status=pass`、汇总 passed 各 123（`.ocf/d2-browser2-iAY4OP4Y/arm-{B,E}/acceptance.json`）；`cms-users` 并发停用竞态的 `unverified` 观测数随运行变化。最新快照 `cms-fc22abda2388` 目前只跑过 full scope，没有 browser scope 收据（逐目录检索全部 `acceptance.json`，源提交 `fc22abda2388` 的两份均为 `scope: "full"`）。旧快照的 123/125 与 123/123 记录均保留。
 - 限制：full scope 的前端构建复用宿主已安装的 `node_modules` 与 `packages/*` 依赖，快照冻结的是源码而非依赖；宿主缺依赖时该项失败关闭。这是同作者预演，不能充当正式独立签核。
 
 ### D3 启动：Stage-2 计划与门禁
@@ -187,7 +188,7 @@ M3 核查期间定位并修复的缺陷：
 - 新增 `benchmarks/analysis/stage2-qualify.mjs`：从 B/E acceptance 与 D2 manifest 生成未签署资格 draft（`formal:false`、`signed:false`、`reviewer:null`），并校验签署记录与 draft 哈希一致。实跑：draft 覆盖 B/E，验证未签署 draft 被拒（7 项原因，退出 3）。工具不写 `signed:true`，签名非密码学签名，评审者身份仍需人工核实。
 - `stage2-run.mjs` 新增 `execute`：四道门禁全部通过后才动态加载 provider 并执行单个 cell，写 `receipt.json`；`--dry-run` 只校验门禁与 cell。实跑：`--dry-run` 4/4 门禁通过且未加载 provider；不存在的 cell 退出 3。限制：`runLivePilot` 目前只接受冻结 pilot 矩阵的 runId，非该矩阵的 Stage-2 cell 会在 receipt 中如实失败，不回退或跳过。
 - 测试：`corepack pnpm test:m0` 547/547。
-- 仍未具备：外部独立评审签署、模型/单价冻结记录、预算批准文件。缺一项即拒绝进入 Stage-2。
+- 仍未具备：外部独立评审签署、模型/单价冻结记录、预算批准文件、宿主注入的 provider 模块。缺一项即拒绝进入 Stage-2。字段结构模板见 `docs/templates/`（未签署，不可作为门禁输入），阻塞编号见文末「本轮补记」Q1–Q4。
 
 ## M6 证据（基准脚手架、真实运行时负载与离线报告）
 
@@ -298,3 +299,41 @@ M3 核查期间定位并修复的缺陷：
 | 实际路径采集 | `.ocf/sol-v8-live-m4jAyIsC/` 的 B/E CMS、导航、前端比较、构建覆盖率和示例覆盖率收据均退出 0。前端两项本地比较为初始 JS gzip +2.46%、脚本化导航冷态 p95 从 328 ms 降至 238 ms（−27.44%）。 |
 
 较早的 `.ocf/sol-suite-TgpqUJB1/{forward,reverse}.{log,exit}` 仍记录 `below_threshold`，12,481/13,688（91.18%），两向均退出 1。上述历史失败、首次导航超限和 INP 样本不足继续有效。独立外部评估、隐藏验收和正式 Stage-2 尚未完成，正式导航门禁仍未通过，运行时 campaign 仍为 `not-formal`。本轮按最终日志重放了两种输入顺序，输出分别与原日志逐字一致。命令见 [最终本地复验与重放](../benchmarks/analysis/README.md#最终本地复验与重放)。
+
+## 本轮补记（Stage-2 未签署记录模板与 Q1–Q4 阻塞）
+
+本轮只改文档与新增模板：修改 `benchmarks/analysis/README.md`、`docs/STATUS.md`，新增 `docs/templates/{stage2-qualification,stage2-budget-approval,stage2-provider-freeze}.json`。未改实现代码、未改冻结评测、未改任何快照；此前的证据目录全部保留，未删除也未改写。模板细节、每个新脚本的输入输出、退出码与限制见 [基准分析 README](../benchmarks/analysis/README.md#stage-2-与证据工具本轮新增)。
+
+### 记录模板（未签署，不可作为门禁输入）
+
+| 模板 | kind | 未签署字段 | `stage2-records` 结果 |
+| --- | --- | --- | --- |
+| `docs/templates/stage2-qualification.json` | `stage2-qualification` | `formal:false`、`independentReview.signed:false`、`signedBy:null`、`signedAt:null`、`citations.d2Manifest.sha256:null`、`citations.acceptance:[]` | 退出 3，6 个字段失败 |
+| `docs/templates/stage2-budget-approval.json` | `stage2-budget-approval` | `approved:false`、`approvedBy:null`、`approvedAt:null`、`planId:null`、四项 `limits.*` 为 `null` | 退出 3 |
+| `docs/templates/stage2-provider-freeze.json` | `stage2-provider-freeze` | `frozen:false`、`provider.id:null`、`provider.model:null`、两项单价 `null` | 退出 3 |
+
+三份模板的 `notes` 都写明“未签署，不可作为门禁输入”，文件内不含已签署或已批准的取值。
+
+### 本轮实测
+
+| 命令 | 结果 | 证据 |
+| --- | --- | --- |
+| `corepack pnpm test:m0` | 547/547 通过，退出 0 | `.ocf/readme-round/m0.log` |
+| `node benchmarks/analysis/stage2-plan.mjs --manifest benchmarks/snapshots/cms-fc22abda2388/manifest.json --out .ocf/readme-round/plan` | 102 cells（E1 6、E2 72、E3 24），退出 0 | `.ocf/readme-round/{plan.log,plan/plan.json}` |
+| `node benchmarks/analysis/stage2-records.mjs --kind qualify\|budget\|provider --record docs/templates/…` | 三份模板各退出 3 | `.ocf/readme-round/records-{qualify,budget,provider}.log` |
+| `node benchmarks/analysis/stage2-run.mjs --manifest …/cms-fc22abda2388/manifest.json --qualification docs/templates/stage2-qualification.json --budget-approval docs/templates/stage2-budget-approval.json --out .ocf/readme-round/run-dry-gates --dry-run` | `1/4 gates passed (refused)`：`d2-manifest` 通过，资格与预算按字段拒绝，provider 因未冻结拒绝；退出 3 | `.ocf/readme-round/{run-dry-gates.log,run-dry-gates/dry-run.json}` |
+| 同一命令加 `--provider-freeze docs/templates/stage2-provider-freeze.json` | `0/4`：第一道门禁先因 `frozen:false` 拒绝；退出 3 | `.ocf/readme-round/{run-dry.log,run-dry/dry-run.json}` |
+| `node benchmarks/evaluator/independent.mjs verify --manifest benchmarks/snapshots/cms-fc22abda2388/manifest.json --json` | `status: pass`，退出 0，manifest 文件 sha256 `68b1a064…` | `.ocf/readme-round/verify-fc22.log` |
+| `node benchmarks/analysis/pilot-report.mjs --evidence-dir .ocf/bench/p1d-f4fza4ip --out .ocf/readme-round/pilot-report` | 18 次（17 通过、1 失败），`report.json` 与 `.ocf/pilot-report-iKI85NRi/report.json` 逐字节一致，退出 0 | `.ocf/readme-round/pilot-report/` |
+| `node benchmarks/analysis/stage2-e2.mjs prepare --out .ocf/…` | 退出 2：`--out must resolve outside this repository` | 命令输出（未落盘为新证据） |
+
+### Q1–Q4 阻塞
+
+| 编号 | 阻塞 | 现状与证据 | 解除所需输入 |
+| --- | --- | --- | --- |
+| Q1 | 独立资格记录（门禁 `independent-qualification`） | 无签署记录。现有 acceptance 全部 `formal:false`、`independentReview:"not_performed"`。未签署 draft 可由 `stage2-qualify build` 生成，且 `verify` 拒绝未签署 draft（退出 3，`.ocf/q1-draft2-B66ndMJ2/{build.log,verify.log}`） | 外部评审者签核：`formal:true`、`independentReview.signed:true`、`signedBy`、`signedAt`，并引用 D2 manifest 哈希与 B/E 各一份 acceptance 哈希 |
+| Q2 | provider 模型与单价冻结（门禁 `trusted-provider` 的冻结记录部分） | 无 `stage2-provider-freeze` 记录。不带 `--provider-freeze` 时 `stage2-plan` 输出 `protocol.provider.frozen: false` 且不报 USD 金额（`.ocf/readme-round/plan.log`） | 以字面值写出 `provider.id`、`provider.model`、`inputPerMillionTokensUsd`、`outputPerMillionTokensUsd` |
+| Q3 | 预算批准（门禁 `budget-approval`） | 无 `stage2-budget-approval`。当前计划上限 12,600,000 token / 11,400 次工具调用 / 216,000 秒（`.ocf/readme-round/plan/plan.json`）；USD 上限不得超过冻结的 100 美元信封 | 项目负责人按当前 planId 批准，给出 `approvedBy`、`approvedAt` 与四项上限 |
+| Q4 | 宿主注入 provider 模块（门禁 `trusted-provider` 的注入部分）与正式实验门禁 | 没有宿主注入的 provider 模块；未提供时第四道门禁直接拒绝（本轮 `.ocf/readme-round/run-dry-gates.log` 记录 `no provider, model or price is frozen for this plan`）。provider 执行入口的已验证范围见 D3 段历史记录。并存的独立阻塞：正式导航门禁未通过（首次超限保留）、INP 样本不足、运行时 campaign 为 `not-formal`、变更行覆盖率未达 95% | 宿主进程注入 model 等于冻结模型的 provider 模块；正式实验另需冻结时长的协议、按臂通过的资格收据与不在本轮产生的独立全量验收 |
+
+Q2 与 Q4 同属门禁 `trusted-provider`，但证据不同：Q2 是冻结记录（模型与单价），Q4 是宿主注入的代码模块。四道门禁中 `d2-manifest` 已通过，其余三道按设计拒绝，`Stage-2` 仍为 `NOT_RUN`。
