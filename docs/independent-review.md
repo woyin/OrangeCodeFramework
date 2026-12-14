@@ -6,7 +6,7 @@
 
 | 产物 | 路径 | 状态 |
 | --- | --- | --- |
-| CMS 冻结快照 | `benchmarks/snapshots/cms-8ba4ac76fb32/` | 已冻结，源提交 `8ba4ac7`；含 B/E 应用、OrangeServe、orangeview、core |
+| CMS 冻结快照 | `benchmarks/snapshots/cms-fc22abda2388/` | 已冻结，源提交 `fc22abd`；含 B/E 应用、OrangeServe、orangeview、core 与依赖来源记录 |
 | 快照 manifest | 同上 `manifest.json` | 逐文件 sha256；旧快照 `cms-deb3e2afb373` 保留 |
 | full scope 预演 | `.ocf/d2-freeze2-bc645fd9b08b/arm-{B,E}/acceptance.json` | 均 `status=pass`，`formal:false` |
 | 独立验收工具 | `benchmarks/evaluator/{freeze,independent}.mjs` | 已实现，15 项测试通过 |
@@ -18,13 +18,13 @@
 
 ```sh
 node benchmarks/evaluator/independent.mjs \
-  --manifest benchmarks/snapshots/cms-8ba4ac76fb32/manifest.json \
+  --manifest benchmarks/snapshots/cms-fc22abda2388/manifest.json \
   --arm B --scope browser --out .ocf/review-B   # full 的后端套件 + Playwright 浏览器流程
 node benchmarks/analysis/stage2-plan.mjs \
-  --manifest benchmarks/snapshots/cms-8ba4ac76fb32/manifest.json \
+  --manifest benchmarks/snapshots/cms-fc22abda2388/manifest.json \
   --out .ocf/review-plan --json
 node benchmarks/analysis/stage2-run.mjs \
-  --manifest benchmarks/snapshots/cms-8ba4ac76fb32/manifest.json \
+  --manifest benchmarks/snapshots/cms-fc22abda2388/manifest.json \
   --qualification <签署记录> --budget-approval <批准记录> \
   --provider-module <宿主模块> --out .ocf/review-run --dry-run
 ```

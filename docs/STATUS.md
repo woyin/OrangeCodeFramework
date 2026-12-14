@@ -169,6 +169,7 @@ M3 核查期间定位并修复的缺陷：
 - 新增 `benchmarks/evaluator/freeze.mjs`：从 git 提交冻结 arm-b/arm-e 应用源码、OrangeServe 副本、`packages/orangeview` 与 `packages/core`，逐文件 sha256、确定性排序。当前快照为 `benchmarks/snapshots/cms-8ba4ac76fb32/`（1.2 MB），旧快照 `cms-deb3e2afb373` 保持不动。
 - 新增 `benchmarks/evaluator/independent.mjs`：校验 manifest 与归档哈希；在仓库外临时目录解包（仓库内路径、隐藏夹具可达、哈希不符均失败关闭）；启动 PostgreSQL 17.12，构建后端并执行 71 项 CMS 验收。`--scope full` 追加 CMS workflow、categories、users、audit-db 与前端生产构建；`--task T06|T08|T15` 可选追加隐藏任务。输出 `acceptance.json`，`formal` 恒为 `false`，`independentReview` 恒为 `not_performed`。
 - 实跑：backend scope 下 B 与 E 各 `71/71`（`.ocf/d2-accept-keaJd7k1/`）；full scope 下 B 与 E 均 `status=pass`（`.ocf/d2-freeze2-bc645fd9b08b/arm-{B,E}/acceptance.json`）。
+- 快照新增 `dependencyProvenance`：记录根 `pnpm-lock.yaml` 哈希、`packageManager` 版本与各链接模块的依赖声明；验收时校验宿主 lock 与声明未漂移、所需 `node_modules` 存在，不一致即失败关闭。最新快照 `cms-fc22abda2388` 的 full scope 两臂各 116 项通过，provenance `verified`（`.ocf/d2/cms-fc22abda2388/`）。旧快照保留，缺 provenance 时记 `not_recorded` 而非伪造通过。
 - 新增 `--scope browser`：在隔离实例上构建前端、随机端口预览并代理 API，用 Playwright Chromium 执行登录、仪表盘、文章提交、分类增删改、用户创建停用与审计 7 条流程。实跑 B 与 E 均 `status=pass`、browser `7/7`（`.ocf/d2-browser-lmgpawjh/`）；汇总 passed 为 B 123、E 125，差异来自 `cms-users` 并发停用竞态产生的 1–3 条 `unverified` 观测，既不计通过也不计失败。
 - 限制：full scope 的前端构建复用宿主已安装的 `node_modules` 与 `packages/*` 依赖，快照冻结的是源码而非依赖；宿主缺依赖时该项失败关闭。这是同作者预演，不能充当正式独立签核。
 
@@ -180,8 +181,9 @@ M3 核查期间定位并修复的缺陷：
 - 新增 `scripts/pilot-provider-adapter.mjs`：把实时 token/工具/时限强制做成可注入的 provider 适配器，含输入预检、输出上限、工具调用计数与中止；仅本地假服务测试，尚未接入真实端点，因此 D1 的 token 上限仍只靠提示声明。
 - 新增 `benchmarks/analysis/stage2-e1.mjs`：E1 绿地任务的 prepare/accept 脚手架。prepare 对 T01–T04 生成 fresh workspace 并输出确定性哈希（两次一致）；accept 构建并启动隔离后端、执行公开与隐藏验收，隐藏用例缺失时明确记 `not_covered`，全程拒绝模型调用。实跑 T01：公开 CMS 检查因 starter 不是完整 CMS 而失败，`not_covered` 记录隐藏用例仅覆盖 T06/T08/T15；这是脚手架的真实结果，不是通过。
 - 新增 `benchmarks/analysis/stage2-e2.mjs`：E2 维护任务的 prepare/accept/evolve 脚手架，输出必须落在仓库外。实跑：T05 prepare 两臂一致、T05 accept 公开 CMS-05/06 12/12 通过但无隐藏断言；T06 注入后 B 臂 accept 观察到缺陷；五类注入任务 T06/T09/T10/T13/T14 静态一致性全部 `consistent=true`；evolve 两臂 dry-run 各 8 步、`executed:false`。运行期注入一致性未两臂全跑，属已知缺口。
+- 新增 `benchmarks/analysis/pilot-report.mjs`：把 18 次 Pilot 记录汇总为确定性 `report.json` 与 `report.md`（按 arm/task 的通过率、费用、token 与墙钟分位、失败清单）。实跑：18 次 17 通过、$2.020565，token p50 4,525,884 / p95 7,670,622，18 次均超声明 token 上限；缓存输入 token 在证据中缺失，报告写 `null`，不用 0 代替。报告只作描述性统计。
 - 新增 `benchmarks/analysis/stage2-qualify.mjs`：从 B/E acceptance 与 D2 manifest 生成未签署资格 draft（`formal:false`、`signed:false`、`reviewer:null`），并校验签署记录与 draft 哈希一致。实跑：draft 覆盖 B/E，验证未签署 draft 被拒（7 项原因，退出 3）。工具不写 `signed:true`，签名非密码学签名，评审者身份仍需人工核实。
-- 测试：`corepack pnpm test:m0` 504/504。
+- 测试：`corepack pnpm test:m0` 521/521。
 - 仍未具备：外部独立评审签署、模型/单价冻结记录、预算批准文件。缺一项即拒绝进入 Stage-2。
 
 ## M6 证据（基准脚手架、真实运行时负载与离线报告）
