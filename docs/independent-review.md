@@ -6,7 +6,7 @@
 
 | 产物 | 路径 | 状态 |
 | --- | --- | --- |
-| CMS 冻结快照 | `benchmarks/snapshots/cms-d8508ff50c33/` | 已冻结，源提交 `d8508ff`；含 B/E 应用、OrangeServe、orangeview、core、依赖来源记录与两臂焦点修复 |
+| CMS 冻结快照 | `benchmarks/snapshots/cms-50628edc7ac3/` | 已冻结，源提交 `50628ed`；含 B/E 应用、OrangeServe、orangeview、core、依赖来源记录、两臂焦点修复与 axe 依赖 |
 | 快照 manifest | 同上 `manifest.json` | 逐文件 sha256；旧快照 `cms-deb3e2afb373` 保留 |
 | full scope 预演 | `.ocf/d2-freeze2-bc645fd9b08b/arm-{B,E}/acceptance.json` | 均 `status=pass`，`formal:false` |
 | 独立验收工具 | `benchmarks/evaluator/{freeze,independent}.mjs` | 已实现，15 项测试通过 |
@@ -18,7 +18,7 @@
 
 ```sh
 node benchmarks/evaluator/independent.mjs \
-  --manifest benchmarks/snapshots/cms-d8508ff50c33/manifest.json \
+  --manifest benchmarks/snapshots/cms-50628edc7ac3/manifest.json \
   --arm B --scope browser --out .ocf/review-B   # full 的后端套件 + Playwright 浏览器流程
 node benchmarks/analysis/stage2-plan.mjs \
   --manifest benchmarks/snapshots/cms-fc22abda2388/manifest.json \
@@ -37,7 +37,7 @@ node benchmarks/analysis/stage2-run.mjs \
 3. `acceptance.json` 的 `formal` 只能由签署流程改为 `true`，工具自身恒输出 `false`。
 3a. `--scope full` 与 `--scope browser` 的前端构建复用宿主依赖，评审者须确认宿主的 `node_modules` 与 `packages/*` 依赖来源可审计；依赖未随快照冻结是已知限制。
 3b. `--scope browser` 的 7 条流程必须全部通过；`cms-users` 并发停用竞态产生的 `unverified` 观测既不计通过也不计失败，评审者应单独复核其条数。
-3c. `a11y` 小节是 CMS-13 的部分检查（`partial:true`、`axes:"not_installed"`），22 项通过不等于 CMS-13 通过；对比度、ARIA 完整性与读屏播报仍未验证。
+3c. `a11y` 小节是 CMS-13 的部分检查（`partial:true`）：6 个关键页面执行 axe-core，serious/critical 违规即失败，另含可访问名称、Tab 顺序、无效提交焦点恢复与移动端溢出；22–28 项通过不等于 CMS-13 通过，人工 WCAG 审核、屏幕阅读器、键盘陷阱与缩放仍未验证。
 4. Stage-2 资格记录须为 `kind: stage2-qualification`、`formal: true`、`independentReview.signed: true`，并覆盖 B 与 E。
 5. 预算批准记录须引用计划 id，且金额与上限一致。
 6. 模型与单价已冻结；未冻结时 Stage-2 必须继续拒绝。
