@@ -12,18 +12,26 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ACCEPTANCE_FILE,
+  BROWSER_WITNESS_ASSERTION,
+  BROWSER_WITNESS_KIND,
   EVOLVE_FILE,
   EXIT,
   FAULT_CATALOG,
   FAULT_TASK_IDS,
+  GateError,
   PREPARE_FILE,
   RefusalError,
   UsageError,
   acceptWorkspace,
   assertEquivalentInjections,
   assertOutsideRepository,
+  browserWitnessFor,
+  browserWitnessObservation,
+  browserWitnessPreflight,
+  browserWitnessVerdict,
   composeAcceptance,
   evolveChain,
+  exitCodeFor,
   faultExpectation,
   faultObservation,
   hiddenEvidence,
@@ -34,6 +42,7 @@ import {
   readSealedSnapshot,
   resolveArm,
   resolveE2Task,
+  runBrowserWitness,
   suiteCheckIds,
   validateFaultCatalog,
 } from '../../benchmarks/analysis/stage2-e2.mjs';
@@ -473,6 +482,171 @@ test('acceptance records the fault observation without turning it into a verdict
   assert.ok(failing.witnessChecks.includes('CMS-11.01'));
   assert.equal(faultObservation('T06', { results: [] }).status, 'defect_not_observed');
   assert.equal(faultObservation('T05', { results: [] }), null);
+});
+
+test('the browser witness selects only view-a11y faults and never reports pass', () => {
+  const selected = browserWitnessFor('T14');
+  assert.equal(selected.task, 'T14');
+  assert.equal(selected.fault, 'form-a11y');
+  assert.equal(selected.class, 'view-a11y');
+  assert.equal(selected.assertion, BROWSER_WITNESS_ASSERTION);
+  assert.deepEqual(selected.invariants, ['editor-field-label-association']);
+  for (const taskId of ['T05', 'T06', 'T09', 'T10', 'T13']) {
+    assert.equal(browserWitnessFor(taskId), null, taskId + ' must not select the browser witness');
+  }
+
+  const formFault = FAULT_CATALOG.T14;
+  const classOnly = { ...FAULT_CATALOG, T14: { ...formFault, id: 'field-label', class: 'view-a11y' } };
+  assert.equal(browserWitnessFor('T14', { catalog: classOnly }).fault, 'field-label');
+  const formIdOnly = { ...FAULT_CATALOG, T14: { ...formFault, id: 'form-a11y', class: 'view-state' } };
+  assert.equal(browserWitnessFor('T14', { catalog: formIdOnly }).class, 'view-state');
+  const neither = { ...FAULT_CATALOG, T14: { ...formFault, id: 'other', class: 'view-state' } };
+  assert.equal(browserWitnessFor('T14', { catalog: neither }), null);
+
+  assert.deepEqual(browserWitnessObservation('fail'), { defectObserved: true, status: 'defect_observed' });
+  assert.deepEqual(browserWitnessObservation('pass'), { defectObserved: false, status: 'defect_not_observed' });
+  assert.deepEqual(browserWitnessObservation('error'), { defectObserved: null, status: 'fail' });
+
+  const task = { id: 'T14' };
+  const passingPublic = {
+    status: 'pass', groups: ['CMS-05'], uncoveredGroups: ['CMS-13'],
+    counts: { checks: 8, passed: 8, failed: 0 }, results: [],
+  };
+  const missingHidden = {
+    covered: false, status: 'not_covered', task: 'T14',
+    reason: 'pilot-hidden.mjs defines no hidden assertions for T14', counts: null, results: [],
+  };
+  const passingHidden = { covered: true, status: 'pass', counts: { checks: 2, passed: 2, failed: 0 }, results: [] };
+
+  const observed = composeAcceptance({
+    task, public: passingPublic, hidden: missingHidden,
+    browser: {
+      kind: BROWSER_WITNESS_KIND, status: 'defect_observed', defectObserved: true,
+      assertion: { id: BROWSER_WITNESS_ASSERTION, status: 'fail', detail: 'axe label rule reported 1 violation' },
+    },
+  });
+  assert.equal(observed.status, 'fail');
+  assert.equal(observed.browser.defectObserved, true);
+  assert.ok(observed.reason.includes('observed the injected view-a11y defect'));
+  assert.notEqual(observed.status, 'not_covered');
+
+  const notObserved = composeAcceptance({
+    task, public: passingPublic, hidden: missingHidden,
+    browser: {
+      kind: BROWSER_WITNESS_KIND, status: 'defect_not_observed', defectObserved: false,
+      assertion: { id: BROWSER_WITNESS_ASSERTION, status: 'pass', detail: 'title input has a label association' },
+    },
+  });
+  assert.equal(notObserved.status, 'not_observed');
+  assert.notEqual(notObserved.status, 'pass');
+  assert.notEqual(notObserved.status, 'not_covered');
+  assert.equal(exitCodeFor('not_observed'), EXIT.gate);
+
+  const unavailable = composeAcceptance({
+    task, public: passingPublic, hidden: missingHidden,
+    browser: { kind: BROWSER_WITNESS_KIND, status: 'fail', defectObserved: null, reason: 'Playwright is unavailable' },
+  });
+  assert.equal(unavailable.status, 'fail');
+  assert.notEqual(unavailable.status, 'pass');
+  assert.notEqual(unavailable.status, 'not_covered');
+  assert.equal(browserWitnessVerdict(unavailable.browser).status, 'fail');
+
+  // Non-view-a11y tasks keep the existing verdict path and carry no browser section.
+  const completePublic = { ...passingPublic, uncoveredGroups: [] };
+  const plain = composeAcceptance({ task: { id: 'T05' }, public: completePublic, hidden: passingHidden });
+  assert.equal(plain.status, 'pass');
+  assert.equal(plain.browser, null);
+  const gap = composeAcceptance({ task: { id: 'T06' }, public: passingPublic, hidden: missingHidden });
+  assert.equal(gap.status, 'not_covered');
+  assert.equal(gap.browser, null);
+});
+
+test('the browser witness fails closed when playwright, axe or host dependencies are missing', async () => {
+  const workspace = join(scratchDir('witness-ws'), 'arm-b');
+  mkdirSync(join(workspace, 'frontend'), { recursive: true });
+  writeFileSync(join(workspace, 'frontend', 'package.json'), json({ name: 'arm-b-frontend', dependencies: {} }));
+  const hostModules = scratchDir('witness-host');
+  mkdirSync(join(hostModules, 'vite', 'bin'), { recursive: true });
+  writeFileSync(join(hostModules, 'vite', 'bin', 'vite.js'), '');
+
+  const missingPlaywright = async () => ({
+    module: null, version: null, driver: null,
+    playwright: { available: false, detail: 'the playwright module is not installed' },
+    chromium: { available: false, detail: 'the chromium executable is missing' },
+  });
+  const availablePlaywright = async () => ({
+    module: '@playwright/test', version: '1.65.2', driver: { launch: async () => ({}) },
+    playwright: { available: true, version: '1.65.2' },
+    chromium: { available: true, executablePath: '/usr/bin/true' },
+  });
+  const availableAxe = async () => ({
+    available: true, module: '@axe-core/playwright', version: '4.14.1', packageVersion: '4.14.1',
+    detail: '', AxeBuilder: class { withRules() { return this; } async analyze() { return { violations: [] }; } },
+  });
+  const missingAxe = async () => ({
+    available: false, module: '@axe-core/playwright', version: null,
+    detail: 'the @axe-core/playwright module is not installed', AxeBuilder: null,
+  });
+
+  const browserMissing = await browserWitnessPreflight({
+    root: repoRoot, workspaceDir: workspace, hostNodeModules: hostModules,
+    probeBrowser: missingPlaywright, probeAxe: availableAxe,
+  });
+  assert.equal(browserMissing.ok, false);
+  assert.ok(browserMissing.problems.some((problem) => /Playwright Chromium/u.test(problem)));
+
+  const axeMissing = await browserWitnessPreflight({
+    root: repoRoot, workspaceDir: workspace, hostNodeModules: hostModules,
+    probeBrowser: availablePlaywright, probeAxe: missingAxe,
+  });
+  assert.equal(axeMissing.ok, false);
+  assert.ok(axeMissing.problems.some((problem) => /axe-core/u.test(problem)));
+
+  const hostMissing = await browserWitnessPreflight({
+    root: repoRoot, workspaceDir: workspace, hostNodeModules: join(workspace, 'absent-node_modules'),
+    probeBrowser: availablePlaywright, probeAxe: availableAxe,
+  });
+  assert.equal(hostMissing.ok, false);
+  assert.ok(hostMissing.problems.some((problem) => /node_modules/u.test(problem)));
+
+  const out = scratchDir('witness-out');
+  await assert.rejects(
+    () => runBrowserWitness({
+      root: repoRoot, workspaceDir: workspace, backendOrigin: 'http://127.0.0.1:1', taskId: 'T14',
+      out, hostNodeModules: hostModules, probeBrowser: missingPlaywright, probeAxe: availableAxe,
+    }),
+    (error) => error instanceof GateError
+      && error.exitCode === EXIT.gate
+      && error.details.browser.kind === BROWSER_WITNESS_KIND
+      && error.details.browser.status === 'fail'
+      && error.details.browser.defectObserved === null
+      && /Playwright Chromium/u.test(error.message)
+      && !/not_covered/u.test(error.message),
+  );
+  assert.equal(existsSync(join(out, 'browser-witness.json')), true);
+
+  const failureTask = { id: 'T14' };
+  const accepting = composeAcceptance({
+    task: failureTask,
+    public: {
+      status: 'pass', groups: ['CMS-05'], uncoveredGroups: ['CMS-13'],
+      counts: { checks: 8, passed: 8, failed: 0 }, results: [],
+    },
+    hidden: { covered: false, status: 'not_covered', task: 'T14', reason: 'no hidden assertions', counts: null, results: [] },
+    browser: JSON.parse(readFileSync(join(out, 'browser-witness.json'), 'utf8')),
+    failure: new GateError('browser witness failed: Playwright Chromium is unavailable'),
+  });
+  assert.equal(accepting.status, 'fail');
+  assert.notEqual(accepting.status, 'not_covered');
+
+  // A non-view-a11y task never probes or launches the browser witness.
+  const notApplicable = await runBrowserWitness({
+    root: repoRoot, workspaceDir: workspace, backendOrigin: 'http://127.0.0.1:1', taskId: 'T05', out,
+    hostNodeModules: hostModules,
+    probeBrowser: async () => { throw new Error('the browser probe must not run for a non-a11y task'); },
+    probeAxe: async () => { throw new Error('the axe probe must not run for a non-a11y task'); },
+  });
+  assert.equal(notApplicable, null);
 });
 
 // ---------------------------------------------------------------- zero cost ----

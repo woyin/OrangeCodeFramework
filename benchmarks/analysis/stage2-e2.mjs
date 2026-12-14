@@ -33,9 +33,9 @@
 
 import { spawn } from 'node:child_process';
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -46,6 +46,11 @@ import {
   createToolchain, decideVerdict, freePort, frozenHiddenEvaluator, frozenSuite, gitState, hashWorkspace,
   hiddenCoverage, probeTools, selectTaskChecks, waitFor,
 } from './stage2-e1.mjs';
+import {
+  browserCredentials, browserProfile, describeBrowserTooling, describeBuildFailure,
+  linkFrozenWorkspacePackages, linkLinkedModuleDependencies, probeAxeTooling, probeBrowserTooling,
+  uncoveredFileDependencies,
+} from '../evaluator/independent.mjs';
 import { discoverProposalPath, readProposal, readTaskSet, resolveFrozenPath } from './stage2-plan.mjs';
 
 export const E2_SCHEMA_VERSION = '1.0';
@@ -75,6 +80,8 @@ export const REQUIRED_TOOLS = Object.freeze(['docker', 'go']);
 export const READINESS_PROBES = Object.freeze(['/api/v1/health/ready', '/api/articles']);
 export const SUITE_SCRIPT = 'benchmarks/evaluator/cms-suite.mjs';
 export const HIDDEN_SCRIPT = 'benchmarks/evaluator/pilot-hidden.mjs';
+export const BROWSER_WITNESS_KIND = 'stage2-e2-browser-witness';
+export const BROWSER_WITNESS_ASSERTION = 'editor-title-accessible-name';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const TASK_ID_PATTERN = /^T\d{2}$/u;
@@ -118,6 +125,9 @@ export const exitCodeFor = (status) => {
   if (status === 'pass') return EXIT.ok;
   if (status === 'not_covered') return EXIT.notCovered;
   if (status === 'refused') return EXIT.refusal;
+  // A browser witness that observed no defect is not a pass: the acceptance failed to
+  // observe the injected view-a11y fault it was meant to witness.
+  if (status === 'not_observed') return EXIT.gate;
   return EXIT.gate;
 };
 
@@ -1096,6 +1106,600 @@ export async function evolveChain({ arm, snapshot, out, root = repo, steps, dryR
     throw error;
   }
 }
+// ------------------------------------------------------ browser witness ----
+
+/**
+ * The fault classes a browser witness is required for.
+ *
+ * A view-a11y fault cannot be seen by the HTTP public suite: it only changes what the rendered
+ * accessibility tree exposes. The witness is selected from the frozen fault catalog, never from a
+ * caller flag, so a non-a11y task keeps the existing acceptance path unchanged.
+ */
+export function browserWitnessFor(taskId, { catalog = FAULT_CATALOG } = {}) {
+  const fault = faultFor(taskId, catalog);
+  if (fault === null) return null;
+  if (fault.class !== 'view-a11y' && fault.id !== 'form-a11y') return null;
+  return {
+    task: taskId,
+    fault: fault.id,
+    class: fault.class ?? null,
+    invariants: sorted(new Set(Array.isArray(fault.invariants) ? fault.invariants : [])),
+    assertion: BROWSER_WITNESS_ASSERTION,
+  };
+}
+
+/**
+ * Maps one assertion outcome to the observation it proves.
+ *
+ * An injected view-a11y fault is observed only when the assertion FAILS; a passing assertion means
+ * the injected defect was not observed. Neither outcome is a passing acceptance.
+ */
+export function browserWitnessObservation(assertionStatus) {
+  if (assertionStatus === 'pass') {
+    return { defectObserved: false, status: 'defect_not_observed' };
+  }
+  if (assertionStatus === 'fail') {
+    return { defectObserved: true, status: 'defect_observed' };
+  }
+  return { defectObserved: null, status: 'fail' };
+}
+
+/** The acceptance verdict owned by a browser witness; never pass. */
+export function browserWitnessVerdict(browser) {
+  if (browser?.defectObserved === true) {
+    const detail = browser.assertion?.detail ?? browser.reason ?? 'the title input has no label association';
+    return {
+      status: 'fail',
+      reason: 'browser witness observed the injected view-a11y defect: ' + String(detail),
+      uncovered: [],
+    };
+  }
+  if (browser?.defectObserved === false) {
+    const detail = browser.assertion?.detail ?? browser.reason ?? 'the title input exposes an accessible name';
+    return {
+      status: 'not_observed',
+      reason: 'browser witness did not observe the injected view-a11y defect: ' + String(detail),
+      uncovered: [],
+    };
+  }
+  const reason = browser?.reason ?? 'the browser witness produced no observation';
+  return {
+    status: 'fail',
+    reason: 'browser witness could not observe the view-a11y fault: ' + String(reason),
+    uncovered: [],
+  };
+}
+
+function resolveBrowserWitnessArm(workspaceDir) {
+  const resolved = resolve(workspaceDir);
+  const base = basename(resolved);
+  if (base === 'arm-b') return 'B';
+  if (base === 'arm-e') return 'E';
+  const frontendDir = join(resolved, 'frontend');
+  try {
+    const packageJson = JSON.parse(readFileSync(join(frontendDir, 'package.json'), 'utf8'));
+    const name = String(packageJson?.name ?? '');
+    if (/(?:^|[-/])arm-b(?:$|[-/])/u.test(name)) return 'B';
+    if (/(?:^|[-/])arm-e(?:$|[-/])/u.test(name)) return 'E';
+  } catch {
+    // Fall through to the source layout probe.
+  }
+  if (existsSync(join(frontendDir, 'src', 'views', 'AdminArticleEditorView.vue'))) return 'B';
+  if (existsSync(join(frontendDir, 'src', 'features', 'articles', 'ArticleEditorView.vue'))) return 'E';
+  return null;
+}
+
+function discoverNodePackages(unpackedRoot) {
+  const packagesRoot = join(unpackedRoot, 'packages');
+  const records = [];
+  if (!existsSync(packagesRoot)) return records;
+  let entries;
+  try {
+    entries = readdirSync(packagesRoot, { withFileTypes: true });
+  } catch {
+    return records;
+  }
+  for (const entry of entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))) {
+    if (!entry.isDirectory()) continue;
+    const packageFile = join(packagesRoot, entry.name, 'package.json');
+    if (!existsSync(packageFile)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(packageFile, 'utf8'));
+      if (typeof parsed?.name === 'string' && parsed.name !== '') {
+        records.push({ root: 'packages/' + entry.name, module: parsed.name });
+      }
+    } catch {
+      // A malformed package is reported by the build or the file-dependency check.
+    }
+  }
+  return records;
+}
+
+/**
+ * Fail-closed dependency preflight for the browser witness.
+ *
+ * Every missing input is named: the workspace arm, the host-installed frontend node_modules,
+ * Playwright with its Chromium executable, and @axe-core/playwright with an axe-core version. Nothing
+ * is installed or downloaded; absent dependencies refuse the witness instead of skipping it.
+ */
+export async function browserWitnessPreflight({
+  root = repo,
+  workspaceDir,
+  arm,
+  hostNodeModules,
+  probeBrowser = probeBrowserTooling,
+  probeAxe = probeAxeTooling,
+} = {}) {
+  const problems = [];
+  const resolvedWorkspace = resolve(workspaceDir);
+  const label = arm ?? resolveBrowserWitnessArm(resolvedWorkspace);
+  const armDir = label === 'B' ? 'arm-b' : label === 'E' ? 'arm-e' : null;
+  const frontendDir = join(resolvedWorkspace, 'frontend');
+  if (armDir === null) problems.push('the workspace does not identify as arm B or arm E');
+  if (!existsSync(join(frontendDir, 'package.json'))) {
+    problems.push('the workspace has no readable frontend/package.json');
+  }
+  const hostDir = hostNodeModules
+    ?? (armDir === null ? null : join(root, 'benchmarks', 'apps', armDir, 'frontend', 'node_modules'));
+  if (hostDir === null || !existsSync(join(hostDir, 'vite', 'bin', 'vite.js'))) {
+    problems.push('host frontend node_modules with a vite entry point is unavailable'
+      + (hostDir === null ? '' : ': ' + posixFrom(root, hostDir)));
+  }
+  let browserTooling;
+  try {
+    browserTooling = await probeBrowser();
+  } catch (error) {
+    browserTooling = {
+      module: null,
+      version: null,
+      driver: null,
+      playwright: { available: false, detail: error instanceof Error ? error.message : String(error) },
+      chromium: { available: false, detail: error instanceof Error ? error.message : String(error) },
+    };
+  }
+  const browserReady = browserTooling?.playwright?.available === true
+    && browserTooling?.chromium?.available === true
+    && typeof browserTooling?.driver?.launch === 'function';
+  if (!browserReady) {
+    const detail = [browserTooling?.playwright?.detail, browserTooling?.chromium?.detail]
+      .filter((entry) => typeof entry === 'string' && entry !== '').join(' | ');
+    problems.push('Playwright Chromium is unavailable' + (detail === '' ? '' : ': ' + detail));
+  }
+  let axeTooling;
+  try {
+    axeTooling = await probeAxe();
+  } catch (error) {
+    axeTooling = {
+      available: false,
+      module: '@axe-core/playwright',
+      version: null,
+      detail: error instanceof Error ? error.message : String(error),
+      AxeBuilder: null,
+    };
+  }
+  const axeReady = axeTooling?.available === true
+    && typeof axeTooling?.AxeBuilder === 'function'
+    && typeof axeTooling?.version === 'string' && axeTooling.version !== '';
+  if (!axeReady) {
+    const detail = typeof axeTooling?.detail === 'string' && axeTooling.detail !== ''
+      ? axeTooling.detail
+      : 'the axe-core module or version could not be resolved';
+    problems.push('axe-core is unavailable: ' + detail);
+  }
+  let unpackedRoot = resolvedWorkspace;
+  let records = [];
+  if (armDir !== null) {
+    const suffix = ['benchmarks', 'apps', armDir].join(sep);
+    if (resolvedWorkspace.endsWith(sep + suffix) || resolvedWorkspace === suffix) {
+      const candidate = resolve(resolvedWorkspace, '..', '..', '..');
+      if (existsSync(join(candidate, 'packages'))) {
+        unpackedRoot = candidate;
+        records = discoverNodePackages(unpackedRoot);
+      }
+    }
+  }
+  return {
+    ok: problems.length === 0,
+    problems,
+    arm: label,
+    armDir,
+    frontendDir,
+    hostNodeModules: hostDir,
+    unpackedRoot,
+    records,
+    tooling: { browser: browserTooling, axe: axeTooling },
+  };
+}
+
+async function startBrowserWitnessPreview({ frontendDir, viteCli, apiOrigin, readyTimeoutMs }) {
+  const port = await freePort();
+  const origin = 'http://127.0.0.1:' + port;
+  const child = spawn(process.execPath, [viteCli, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: frontendDir,
+    env: {
+      ...process.env,
+      // The frozen vite configs proxy /api/ to VITE_API_TARGET (arm-b) or OCF_API_ORIGIN (arm-e).
+      VITE_API_TARGET: apiOrigin,
+      OCF_API_ORIGIN: apiOrigin,
+      CI: '1',
+      NO_COLOR: '1',
+      FORCE_COLOR: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const chunks = [];
+  const state = { child, chunks, exited: null };
+  const collect = (chunk) => {
+    chunks.push(chunk);
+    if (chunks.length > 2000) chunks.splice(0, 500);
+  };
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
+  child.on('error', (error) => { state.exited = { code: null, signal: null, error: error.message }; });
+  child.on('exit', (code, signal) => { state.exited = { code, signal }; });
+  const ready = await waitFor(async () => {
+    if (state.exited) return false;
+    try {
+      const response = await fetch(origin + '/login', { signal: AbortSignal.timeout(2000) });
+      if (response.status === 200) {
+        await response.arrayBuffer().catch(() => {});
+        return true;
+      }
+    } catch {
+      // The preview server is not listening yet.
+    }
+    return false;
+  }, { timeoutMs: readyTimeoutMs, intervalMs: 250 });
+  if (state.exited) {
+    if (!state.exited.code && !state.exited.signal) {
+      throw new Error('the frontend preview could not start: ' + String(state.exited.error ?? 'unknown error'));
+    }
+    throw new Error('the frontend preview exited before serving: ' + JSON.stringify(state.exited));
+  }
+  if (!ready) {
+    if (!state.exited) state.child.kill('SIGTERM');
+    throw new Error('the frontend preview did not serve ' + origin);
+  }
+  const preview = {
+    origin,
+    port,
+    state,
+    log: 'browser-preview.log',
+    command: ['node', 'frontend/node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', String(port)],
+  };
+  Object.defineProperty(preview, 'logText', {
+    get: () => Buffer.concat(chunks).toString('utf8'),
+  });
+  return preview;
+}
+
+async function stopBrowserWitnessPreview(preview) {
+  if (!preview?.state) return;
+  const { state } = preview;
+  if (!state.exited) {
+    state.child.kill('SIGTERM');
+    await waitFor(() => Promise.resolve(Boolean(state.exited)), { timeoutMs: 5000, intervalMs: 100 });
+    if (!state.exited) state.child.kill('SIGKILL');
+  }
+}
+
+async function evaluateEditorTitleAccessibleName({ page, profile, frontOrigin, timeoutMs, axeTooling }) {
+  const credentials = browserCredentials();
+  await page.goto(frontOrigin + '/login', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await page.waitForSelector(profile.login.email, { timeout: timeoutMs });
+  await page.fill(profile.login.email, credentials.email);
+  await page.fill(profile.login.credential, credentials.secret);
+  await page.click(profile.login.submit);
+  await page.waitForFunction(() => location.pathname === '/admin', undefined, { timeout: timeoutMs });
+  const editorUrl = frontOrigin + '/admin/articles/new';
+  await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await page.waitForSelector('main form', { timeout: timeoutMs });
+  const titleSelector = 'main form input[type="text"]';
+  const title = page.locator(titleSelector).first();
+  await title.waitFor({ state: 'visible', timeout: timeoutMs });
+  const titleInfo = await title.evaluate((node) => ({
+    tag: node.tagName.toLowerCase(),
+    id: node.id === '' ? null : node.id,
+    name: node.getAttribute('name'),
+    type: node.getAttribute('type'),
+    ariaLabel: node.getAttribute('aria-label'),
+  }));
+  const ariaSnapshot = await title.ariaSnapshot().catch(() => null);
+  const getByLabel = page.getByLabel('Title', { exact: true });
+  const labelCount = await getByLabel.count();
+  let matchesTitle = false;
+  if (labelCount > 0) {
+    matchesTitle = await getByLabel.first().evaluate(
+      (node, selector) => node === document.querySelector(selector),
+      titleSelector,
+    ).catch(() => false);
+  }
+  let analysis;
+  try {
+    if (typeof axeTooling?.AxeBuilder !== 'function') {
+      throw new Error(axeTooling?.detail ?? 'AxeBuilder is unavailable');
+    }
+    analysis = await new axeTooling.AxeBuilder({ page }).withRules(['label']).analyze();
+  } catch (error) {
+    throw new Error('the axe-core label scan failed: ' + (error instanceof Error ? error.message : String(error)));
+  }
+  const violations = Array.isArray(analysis?.violations)
+    ? analysis.violations.filter((violation) => violation?.id === 'label')
+    : [];
+  const nodes = violations.flatMap((violation) => (Array.isArray(violation.nodes) ? violation.nodes : [])
+    .map((node) => ({
+      target: Array.isArray(node.target) ? node.target.map(String) : [],
+      html: String(node.html ?? '').slice(0, 300),
+      failureSummary: String(node.failureSummary ?? '').slice(0, 300),
+    })));
+  const passed = violations.length === 0 && labelCount > 0 && matchesTitle;
+  const detail = passed
+    ? 'axe label rule reported 0 violation(s); getByLabel("Title", { exact: true }) resolved the title input'
+    : 'axe label rule reported ' + violations.length + ' violation(s) across ' + nodes.length + ' node(s); '
+      + 'getByLabel("Title", { exact: true }) resolved ' + labelCount + ' control(s)'
+      + (labelCount > 0 && !matchesTitle ? ' (none matched the title input)' : '');
+  const assertion = {
+    id: BROWSER_WITNESS_ASSERTION,
+    name: 'the article editor title input exposes an accessible name through a label association',
+    status: passed ? 'pass' : 'fail',
+    method: 'axe-core rule label + Playwright getByLabel("Title", { exact: true })',
+    detail,
+    axe: {
+      rule: 'label',
+      version: axeTooling?.version ?? null,
+      violations: violations.length,
+      nodes: nodes.slice(0, 5),
+    },
+    getByLabel: { label: 'Title', exact: true, count: labelCount, matchesTitleInput: matchesTitle },
+    titleInput: {
+      selector: titleSelector,
+      ...titleInfo,
+      ariaSnapshot: typeof ariaSnapshot === 'string' ? ariaSnapshot.slice(0, 300) : null,
+    },
+  };
+  let finalPath = null;
+  try {
+    finalPath = new URL(page.url()).pathname;
+  } catch {
+    finalPath = null;
+  }
+  return { assertion, navigation: { editorUrl, finalPath } };
+}
+
+/**
+ * Runs the Playwright + axe-core witness for a view-a11y task.
+ *
+ * The workspace frontend is built with the frozen source and the host-installed node_modules (no
+ * install, no network), served on an ephemeral loopback preview that proxies /api to the isolated
+ * backend, and driven to the article editor. The title input must resolve through a label
+ * association. Infrastructure failures refuse fail-closed; only a completed assertion becomes an
+ * observation, and an observed defect or an unobserved defect both leave the cell non-passing.
+ */
+export async function runBrowserWitness({
+  root = repo,
+  workspaceDir,
+  backendOrigin,
+  taskId,
+  out,
+  toolchain,
+  catalog = FAULT_CATALOG,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  buildTimeoutMs = DEFAULT_BUILD_TIMEOUT_MS,
+  readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS,
+  hostNodeModules,
+  probeBrowser = probeBrowserTooling,
+  probeAxe = probeAxeTooling,
+} = {}) {
+  const descriptor = browserWitnessFor(taskId, { catalog });
+  if (descriptor === null) return null;
+  const startedAt = Date.now();
+  const record = {
+    schemaVersion: E2_SCHEMA_VERSION,
+    kind: BROWSER_WITNESS_KIND,
+    status: 'fail',
+    task: descriptor.task,
+    fault: descriptor.fault,
+    class: descriptor.class,
+    invariants: descriptor.invariants,
+    assertion: {
+      id: descriptor.assertion,
+      name: 'the article editor title input exposes an accessible name through a label association',
+      status: 'not_run',
+      method: 'axe-core rule label + Playwright getByLabel("Title", { exact: true })',
+      detail: null,
+      axe: null,
+      getByLabel: null,
+      titleInput: null,
+    },
+    defectObserved: null,
+    tooling: null,
+    dependencies: null,
+    frontend: { arm: null, build: null, dist: null, preview: null },
+    navigation: null,
+    problems: [],
+    evidence: [],
+    reason: null,
+    durationMs: null,
+  };
+  const finalize = (extra = {}) => {
+    Object.assign(record, extra);
+    record.durationMs = Date.now() - startedAt;
+    if (typeof out === 'string' && out !== '' && existsSync(out)) {
+      try {
+        writeFileSync(join(out, 'browser-witness.json'), json(record));
+        if (!record.evidence.includes('browser-witness.json')) record.evidence.push('browser-witness.json');
+      } catch {
+        // Evidence logging must never mask the acceptance result.
+      }
+    }
+    return record;
+  };
+  const abort = (reason, extra = {}) => {
+    const assertion = { ...record.assertion };
+    if (assertion.status === 'not_run') assertion.status = 'error';
+    if (assertion.detail === null) assertion.detail = reason;
+    const finished = finalize({ ...extra, assertion, status: 'fail', defectObserved: null, reason });
+    throw new GateError('browser witness failed: ' + reason, { details: { browser: finished } });
+  };
+
+  let preflight;
+  try {
+    preflight = await browserWitnessPreflight({
+      root, workspaceDir, hostNodeModules, probeBrowser, probeAxe,
+    });
+  } catch (error) {
+    abort('the browser witness preflight failed: ' + (error instanceof Error ? error.message : String(error)));
+  }
+  record.tooling = describeBrowserTooling({
+    ...(preflight.tooling.browser ?? {}),
+    axe: preflight.tooling.axe ?? null,
+  });
+  record.dependencies = {
+    source: 'host',
+    hostNodeModules: preflight.hostNodeModules === null ? null : posixFrom(root, preflight.hostNodeModules),
+    workspacePackages: preflight.records.map((entry) => entry.module),
+  };
+  if (!preflight.ok) {
+    record.problems = preflight.problems.slice();
+    abort('the browser witness dependencies are unavailable: ' + preflight.problems.join('; '));
+  }
+  const { arm, frontendDir, hostNodeModules: hostDir, unpackedRoot, records } = preflight;
+  record.frontend.arm = arm;
+  const dependencyRoot = join(frontendDir, 'node_modules');
+  const viteCli = join(dependencyRoot, 'vite', 'bin', 'vite.js');
+  try {
+    if (!existsSync(viteCli)) {
+      if (existsSync(dependencyRoot)) rmSync(dependencyRoot, { recursive: true, force: true });
+      cpSync(hostDir, dependencyRoot, { recursive: true, verbatimSymlinks: true, force: true });
+    }
+    const packageJson = JSON.parse(readFileSync(join(frontendDir, 'package.json'), 'utf8'));
+    const uncovered = uncoveredFileDependencies(packageJson, {
+      frontendDir, workspaceRoot: resolve(workspaceDir), unpackedRoot, records,
+    });
+    if (uncovered.length > 0) {
+      abort('the workspace frontend depends on workspace paths the snapshot does not freeze: '
+        + uncovered.map((entry) => entry.name + ' (' + entry.resolved + ')').join(', '));
+    }
+    await linkLinkedModuleDependencies({ repositoryRoot: root, unpackedRoot, records });
+    await linkFrozenWorkspacePackages({ dependenciesRoot: dependencyRoot, unpackedRoot, records });
+  } catch (error) {
+    if (error instanceof GateError) throw error;
+    abort('preparing the workspace frontend dependencies failed: '
+      + (error instanceof Error ? error.message : String(error)));
+  }
+  if (!existsSync(viteCli)) abort('the workspace frontend has no vite entry point after restoring host dependencies');
+
+  const distDir = join(frontendDir, 'dist');
+  rmSync(distDir, { recursive: true, force: true });
+  const buildRunner = toolchain ?? createToolchain();
+  let buildRun;
+  try {
+    buildRun = await buildRunner.run(process.execPath, [viteCli, 'build', '--logLevel', 'warn'], {
+      cwd: frontendDir,
+      env: { ...process.env, CI: '1', NODE_ENV: 'production', NO_COLOR: '1', FORCE_COLOR: '0' },
+      timeoutMs: buildTimeoutMs,
+    });
+  } catch (error) {
+    buildRun = {
+      code: null, timedOut: false, stdout: Buffer.alloc(0),
+      stderr: Buffer.from(error instanceof Error ? error.message : String(error)),
+    };
+  }
+  const buildOutput = String(buildRun.stdout ?? '') + String(buildRun.stderr ?? '');
+  if (typeof out === 'string' && out !== '' && existsSync(out)) {
+    try {
+      writeFileSync(join(out, 'browser-frontend-build.log'), buildOutput);
+      if (!record.evidence.includes('browser-frontend-build.log')) record.evidence.push('browser-frontend-build.log');
+    } catch {
+      // Evidence logging must never mask the acceptance result.
+    }
+  }
+  const hasIndex = existsSync(join(distDir, 'index.html'));
+  record.frontend.build = {
+    status: buildRun.code === 0 && buildRun.timedOut !== true && hasIndex ? 'pass' : 'fail',
+    exitCode: buildRun.code ?? null,
+    timedOut: buildRun.timedOut === true,
+    command: ['node', 'frontend/node_modules/vite/bin/vite.js', 'build', '--logLevel', 'warn'],
+    log: 'browser-frontend-build.log',
+  };
+  record.frontend.dist = { path: 'frontend/dist', hasIndexHtml: hasIndex };
+  if (record.frontend.build.status !== 'pass') {
+    abort('the workspace frontend does not build: '
+      + (describeBuildFailure(buildOutput) || 'exit code ' + String(buildRun.code)));
+  }
+
+  const actionTimeoutMs = Math.min(
+    Number(timeoutMs) > 0 ? Number(timeoutMs) : DEFAULT_REQUEST_TIMEOUT_MS,
+    60000,
+  );
+  const previewTimeoutMs = Math.min(
+    Number(readyTimeoutMs) > 0 ? Number(readyTimeoutMs) : DEFAULT_READY_TIMEOUT_MS,
+    120000,
+  );
+  let preview = null;
+  let browser = null;
+  let failure = null;
+  let assertion = null;
+  let navigation = null;
+  try {
+    preview = await startBrowserWitnessPreview({
+      frontendDir, viteCli, apiOrigin: backendOrigin, readyTimeoutMs: previewTimeoutMs,
+    });
+    record.frontend.preview = {
+      origin: preview.origin,
+      port: preview.port,
+      command: preview.command,
+      status: 'ready',
+      log: 'browser-preview.log',
+    };
+    const driver = preflight.tooling.browser.driver;
+    browser = await driver.launch({ headless: true });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(actionTimeoutMs);
+    page.on('dialog', (dialog) => {
+      Promise.resolve(dialog.dismiss()).catch(() => {});
+    });
+    const outcome = await evaluateEditorTitleAccessibleName({
+      page,
+      profile: browserProfile(arm),
+      frontOrigin: preview.origin,
+      timeoutMs: actionTimeoutMs,
+      axeTooling: preflight.tooling.axe,
+    });
+    assertion = outcome.assertion;
+    navigation = outcome.navigation;
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    if (preview) {
+      await stopBrowserWitnessPreview(preview);
+      if (typeof out === 'string' && out !== '' && existsSync(out)) {
+        try {
+          writeFileSync(join(out, 'browser-preview.log'), preview.logText);
+          if (!record.evidence.includes('browser-preview.log')) record.evidence.push('browser-preview.log');
+        } catch {
+          // Evidence logging must never mask the acceptance result.
+        }
+      }
+    }
+  }
+  if (failure !== null) abort('the browser witness could not complete: ' + failure);
+  const observation = browserWitnessObservation(assertion?.status);
+  if (assertion === null || observation.defectObserved === null) {
+    abort('the browser witness returned no assertion result');
+  }
+  record.assertion = assertion;
+  record.navigation = navigation;
+  record.status = observation.status;
+  record.defectObserved = observation.defectObserved;
+  record.reason = observation.defectObserved
+    ? 'the article editor title input exposes no accessible name through a label association'
+    : 'the article editor title input exposes an accessible name through a label association';
+  return finalize();
+}
+
 // ------------------------------------------------------------------- accept ----
 
 async function startDatabase({ toolchain, image, readyTimeoutMs }) {
@@ -1235,13 +1839,16 @@ export function faultObservation(taskId, publicResult, { root = repo, catalog = 
  */
 export function composeAcceptance({
   task, experiment, snapshot, workspace, source, environment, build, database, serve,
-  public: publicResult, hidden, fault, startedAt, endedAt, failure, refusal, evidence,
+  public: publicResult, hidden, fault, browser, startedAt, endedAt, failure, refusal, evidence,
 }) {
+  // A view-a11y browser witness owns the verdict: an observed defect is a fail detection, an
+  // unobserved defect is not_observed, and an unavailable witness fails closed. None is a pass.
+  const witnessVerdict = browser ? browserWitnessVerdict(browser) : null;
   const verdict = refusal
     ? { status: 'refused', reason: refusal.message, uncovered: [] }
     : failure
       ? { status: 'fail', reason: failure.message, uncovered: [] }
-      : decideVerdict({ public: publicResult, hidden, task: task.id });
+      : witnessVerdict ?? decideVerdict({ public: publicResult, hidden, task: task.id });
   return {
     schemaVersion: E2_SCHEMA_VERSION,
     kind: ACCEPTANCE_KIND,
@@ -1271,6 +1878,7 @@ export function composeAcceptance({
     serve: serve ?? null,
     public: publicResult ?? null,
     hidden: hidden ?? null,
+    browser: browser ?? null,
     fault: fault ?? null,
     evidence: evidence ?? {},
     failure: failure
@@ -1323,6 +1931,7 @@ export async function acceptWorkspace(options = {}) {
     serve: null,
     public: null,
     hidden: null,
+    browser: null,
     fault: null,
     evidence: {},
     failure: null,
@@ -1456,13 +2065,36 @@ export async function acceptWorkspace(options = {}) {
         evidence: 'hidden-' + taskRecord.id + '.json',
       };
     }
+
+    if (browserWitnessFor(taskRecord.id, { catalog }) !== null) {
+      // The backend is still serving on its isolated loopback origin; the witness builds and
+      // previews the workspace frontend and proxies /api to this same server.
+      context.browser = await runBrowserWitness({
+        root,
+        workspaceDir,
+        backendOrigin: origin,
+        taskId: taskRecord.id,
+        out,
+        toolchain,
+        catalog,
+        buildTimeoutMs,
+        readyTimeoutMs,
+        timeoutMs: requestTimeoutMs,
+      });
+    }
   } catch (error) {
     if (error instanceof RefusalError) context.refusal = error;
     else context.failure = error instanceof E2Error ? error : new E2Error(error.message);
+    if (error?.details?.browser) context.browser = error.details.browser;
   } finally {
     const log = await stopServer(server);
     // Evidence is written even when the backend logged nothing, so the record never hides a stage.
     if (server !== null) writeEvidence('server.log', log);
+    if (context.browser && Array.isArray(context.browser.evidence)) {
+      for (const name of context.browser.evidence) {
+        if (typeof name === 'string' && existsSync(join(out, name))) context.evidence[name] = name;
+      }
+    }
     if (context.database) {
       await context.database.cleanup();
       delete context.database.url;
@@ -1641,6 +2273,10 @@ export function summarizeAcceptance(record, acceptancePath) {
     lines.push('fault observation: ' + record.fault.status + ' (' + record.fault.failing.length + '/'
       + record.fault.witnessChecks.length + ' witness checks failed; missing groups: '
       + (record.fault.missingWitnessGroups.join(', ') || 'none') + ')');
+  }
+  if (record.browser !== null && record.browser !== undefined) {
+    lines.push('browser witness: ' + record.browser.status + ' — assertion ' + record.browser.assertion?.status
+      + (record.browser.assertion?.detail ? ': ' + record.browser.assertion.detail : ''));
   }
   lines.push('cost: 0 model calls, 0 provider calls');
   lines.push('record: ' + acceptancePath);
