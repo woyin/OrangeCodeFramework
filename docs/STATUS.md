@@ -166,16 +166,19 @@ M3 核查期间定位并修复的缺陷：
 
 ### D2 启动：独立验收工具链（本地预演）
 
-- 新增 `benchmarks/evaluator/freeze.mjs`：从 git 提交冻结 arm-b/arm-e 应用源码与 OrangeServe 副本，逐文件 sha256、确定性排序，输出 `benchmarks/snapshots/cms-deb3e2afb373/`（812 KB，含两个 arm 归档与 manifest）。
-- 新增 `benchmarks/evaluator/independent.mjs`：校验 manifest 与归档哈希；在仓库外临时目录解包（仓库内路径、隐藏夹具可达、哈希不符均失败关闭）；启动 PostgreSQL 17.12，构建后端并执行 71 项 CMS 验收；`--task T06|T08|T15` 可选追加隐藏任务。输出 `acceptance.json`，`formal` 恒为 `false`，`independentReview` 恒为 `not_performed`。
-- 实跑：B 与 E 各 `71/71` 通过，退出 0，证据 `.ocf/d2-accept-keaJd7k1/arm-{B,E}/acceptance.json`。这是同作者预演，不能充当正式独立签核。
+- 新增 `benchmarks/evaluator/freeze.mjs`：从 git 提交冻结 arm-b/arm-e 应用源码、OrangeServe 副本、`packages/orangeview` 与 `packages/core`，逐文件 sha256、确定性排序。当前快照为 `benchmarks/snapshots/cms-8ba4ac76fb32/`（1.2 MB），旧快照 `cms-deb3e2afb373` 保持不动。
+- 新增 `benchmarks/evaluator/independent.mjs`：校验 manifest 与归档哈希；在仓库外临时目录解包（仓库内路径、隐藏夹具可达、哈希不符均失败关闭）；启动 PostgreSQL 17.12，构建后端并执行 71 项 CMS 验收。`--scope full` 追加 CMS workflow、categories、users、audit-db 与前端生产构建；`--task T06|T08|T15` 可选追加隐藏任务。输出 `acceptance.json`，`formal` 恒为 `false`，`independentReview` 恒为 `not_performed`。
+- 实跑：backend scope 下 B 与 E 各 `71/71`（`.ocf/d2-accept-keaJd7k1/`）；full scope 下 B 与 E 均 `status=pass`（`.ocf/d2-freeze2-bc645fd9b08b/arm-{B,E}/acceptance.json`）。
+- 限制：full scope 的前端构建复用宿主已安装的 `node_modules` 与 `packages/*` 依赖，快照冻结的是源码而非依赖；宿主缺依赖时该项失败关闭。这是同作者预演，不能充当正式独立签核。
 
 ### D3 启动：Stage-2 计划与门禁
 
 - 新增 `benchmarks/analysis/stage2-plan.mjs`：按真实 D2 manifest 校验归档哈希与 `manifestSha256`，生成确定性 102-cell 计划（E1 6、E2 72、E3 24），固定种子随机化，上限 12,600,000 token / 11,400 次工具调用 / 216,000 秒。未冻结单价时不编造金额。
-- 新增 `benchmarks/analysis/stage2-run.mjs`：四道门禁（D2 manifest、独立资格记录、预算批准、宿主注入 provider）。实跑 `--dry-run`：仅 manifest 通过，其余 3 道拒绝，退出 3，不加载 provider、不产生付费调用。
-- 测试：`node --test scripts/tests/stage2-{plan,run}.test.mjs` 与 `benchmarks/evaluator/independent.test.mjs` 全部通过；`corepack pnpm test:m0` 373/373。
-- 仍未具备：独立评审签署、模型/单价冻结记录、预算批准文件。缺一项即拒绝进入 Stage-2。
+- 新增 `benchmarks/analysis/stage2-run.mjs`：四道门禁（D2 manifest、独立资格记录、预算批准、provider 冻结 + 宿主注入 provider）。`benchmarks/analysis/stage2-records.mjs` 把后三道从“文件存在”升级为字段校验：资格记录须 `formal:true`、`independentReview.signed:true`、覆盖 B/E 并引用 D2 哈希；预算批准须匹配 planId 与金额上限；provider 记录须固定模型且给出显式单价，缺价即拒绝。
+- 实跑 `--dry-run`：仅 manifest 通过，其余 3 道拒绝并逐条给出修复与复现命令，退出 3，不加载 provider、不产生付费调用。
+- 新增 `scripts/pilot-provider-adapter.mjs`：把实时 token/工具/时限强制做成可注入的 provider 适配器，含输入预检、输出上限、工具调用计数与中止；仅本地假服务测试，尚未接入真实端点，因此 D1 的 token 上限仍只靠提示声明。
+- 测试：`corepack pnpm test:m0` 454/454。
+- 仍未具备：外部独立评审签署、模型/单价冻结记录、预算批准文件。缺一项即拒绝进入 Stage-2。
 
 ## M6 证据（基准脚手架、真实运行时负载与离线报告）
 
