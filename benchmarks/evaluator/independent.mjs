@@ -46,9 +46,16 @@
 // independentReview: "not_performed": this toolchain produces structured evidence for a
 // human reviewer, never a formal sign-off.
 //
+// The toolchain also offers an offline verify subcommand for reviewers who want to check
+// a frozen package without starting a database, building anything or writing to the
+// repository: it checks the manifest self hash, every archive sha256 and byte length,
+// path escapes in the manifest and inside every archive, and the recorded dependency
+// provenance (a snapshot frozen before provenance existed passes as "not_recorded").
+//
 // Usage: node benchmarks/evaluator/independent.mjs --manifest <manifest.json> --arm <B|E> --out <dir>
 //          [--scope backend|full|browser] [--task T06|T08|T15 ...]
 //          [--docker-image postgres:17.12] [--timeout-ms <ms>] [--ready-timeout-ms <ms>] [--keep] [--json]
+//        node benchmarks/evaluator/independent.mjs verify --manifest <manifest.json> [--json]
 // Exit codes: 0 pass, 1 acceptance failure, 2 usage error, 3 refusal (integrity guard).
 
 import { randomUUID } from 'node:crypto';
@@ -69,9 +76,12 @@ import {
   dependencyDeclarationSummary,
   extractTar,
   listFiles,
+  manifestDigest,
+  readTar,
   runProcess,
   selectArm,
   sha256,
+  verifyDependencyProvenanceRecord,
   verifyExtractedTree,
   verifyManifest,
 } from './freeze.mjs';
@@ -181,8 +191,17 @@ export const BROWSER_SEMANTICS_FILES = Object.freeze([
 ]);
 
 export const USAGE = [
-  'Usage: node benchmarks/evaluator/independent.mjs --manifest <manifest.json> --arm <B|E> --out <dir> [--scope backend|full|browser] [--task T06|T08|T15 ...]',
+  'Usage: node benchmarks/evaluator/independent.mjs [run] --manifest <manifest.json> --arm <B|E> --out <dir> [--scope backend|full|browser] [--task T06|T08|T15 ...]',
   '         [--docker-image postgres:17.12] [--timeout-ms <ms>] [--ready-timeout-ms <ms>] [--keep] [--json]',
+  '       node benchmarks/evaluator/independent.mjs verify --manifest <manifest.json> [--json]',
+  '',
+  'Subcommands',
+  '  run     (default) verify a frozen snapshot, unpack it outside the repository and run',
+  '          the frozen evaluators against the arm backend on a disposable PostgreSQL',
+  '          container',
+  '  verify  verify a frozen snapshot offline: manifest self hash, every archive sha256 and',
+  '          byte length, path escapes and the recorded dependency provenance; starts no',
+  '          database, builds nothing and writes nothing (see verify --help)',
   '',
   'Verifies a frozen snapshot, unpacks it outside the repository and runs the frozen',
   'evaluators against the arm backend on a disposable PostgreSQL container.',
@@ -2684,9 +2703,19 @@ export async function runAcceptance(options) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  if (argv[0] === 'verify') {
+    try {
+      return await runVerify(argv.slice(1));
+    } catch (error) {
+      console.error(error.stack ?? error.message);
+      return 1;
+    }
+  }
+  // "run" is accepted explicitly and stays the default so earlier invocations are unchanged.
+  const rest = argv[0] === 'run' ? argv.slice(1) : argv;
   let options;
   try {
-    options = parseArgs(argv);
+    options = parseArgs(rest);
   } catch (error) {
     console.error(error.message + '\n\n' + USAGE);
     return 2;
@@ -2759,6 +2788,336 @@ export async function main(argv = process.argv.slice(2)) {
     console.error(error.stack ?? error.message);
     return 1;
   }
+}
+
+// ----------------------------------------------------------- verify CLI ----
+
+export const VERIFICATION_SCHEMA_VERSION = '1.0';
+export const VERIFICATION_KIND = 'ocf-cms-snapshot-verification';
+
+export const VERIFY_USAGE = [
+  'Usage: node benchmarks/evaluator/independent.mjs verify --manifest <manifest.json> [--json]',
+  '',
+  'Verifies a frozen snapshot without starting a database, building anything or writing',
+  'to the repository: the manifest self hash, every archive sha256 and byte length, path',
+  'escapes in the manifest and inside every archive, and the recorded dependency',
+  'provenance. A snapshot frozen before provenance existed still passes and is marked',
+  '"not_recorded".',
+  '',
+  'Exit codes',
+  '  0  every check passed',
+  '  2  usage error',
+  '  3  refused: every reason is listed in the report',
+].join('\n');
+
+/**
+ * Verifies one frozen snapshot completely offline: no container is started, nothing is
+ * built and no file is written anywhere. The manifest self hash, each archive's byte
+ * length and sha256, the archive entries against the recorded file list, every path
+ * containment and the recorded dependency provenance are checked. A refusal accumulates
+ * one reason per problem instead of stopping at the first one, so a reviewer sees the
+ * whole list.
+ *
+ * The report is deterministic: no timestamp, host path or hostname enters it, the
+ * packages are ordered by kind then label, and the reasons keep a fixed check order.
+ *
+ * A manifest without dependencyProvenance (a snapshot frozen before provenance existed)
+ * passes and is reported as "not_recorded", never as a verified dependency set.
+ */
+export async function verifySnapshot({ manifest: manifestOption } = {}) {
+  if (typeof manifestOption !== 'string' || manifestOption === '') {
+    throw new UsageError('--manifest is required');
+  }
+  const problems = [];
+  const add = (category, message) => problems.push({ category, message });
+  const manifestPath = resolve(manifestOption);
+  const report = {
+    schemaVersion: VERIFICATION_SCHEMA_VERSION,
+    kind: VERIFICATION_KIND,
+    status: 'refused',
+    manifest: { file: basename(manifestPath), sha256: null, selfSha256: null },
+    sourceCommit: null,
+    checks: [],
+    packages: [],
+    dependencyProvenance: null,
+    problems: [],
+    limits: [
+      'verify checks the frozen package offline: it starts no database, builds nothing and writes nothing.',
+      'A snapshot without dependencyProvenance passes and is marked not_recorded: its host lockfile, package manager and module declarations were never pinned.',
+      'verify never compares the host lockfile, the host package manager or the installed node_modules with the snapshot; the run subcommand does that after unpacking.',
+      'verify is evidence for a reviewer, not an acceptance run: it produces no acceptance.json and never decides formal review.',
+    ],
+  };
+
+  const manifestBytes = await readFile(manifestPath).catch(() => null);
+  if (manifestBytes === null) {
+    add('records', 'cannot read the snapshot manifest: ' + basename(manifestPath));
+    return sealVerification(report, problems);
+  }
+  report.manifest.sha256 = sha256(manifestBytes);
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestBytes.toString('utf8'));
+  } catch (error) {
+    add('records', 'the snapshot manifest is not valid JSON: ' + error.message);
+    return sealVerification(report, problems);
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    add('records', 'manifest is not an object');
+    return sealVerification(report, problems);
+  }
+  report.sourceCommit = typeof manifest.sourceCommit === 'string' ? manifest.sourceCommit : null;
+  const selfSha256 = typeof manifest.manifestSha256 === 'string' ? manifest.manifestSha256 : null;
+  report.manifest.selfSha256 = selfSha256;
+
+  // 1. The self hash first: a manifest modified after sealing describes nothing trustworthy.
+  if (selfSha256 === null) add('selfHash', 'manifest self hash is missing');
+  else if (manifestDigest(manifest) !== selfSha256) {
+    add('selfHash', 'manifest self hash does not match: the manifest was modified after sealing');
+  }
+
+  // 2. The full record shape: package roots, file records, content digests, archive names.
+  try {
+    verifyManifest(manifest);
+  } catch (error) {
+    if (!(error instanceof RefusalError)) throw error;
+    if (!problems.some((entry) => entry.message === error.message)) {
+      add(/self hash/.test(error.message) ? 'selfHash' : 'records', error.message);
+    }
+  }
+
+  // 3. The recorded dependency provenance: fully checked when present, plainly unrecorded
+  //    when absent. A snapshot frozen before provenance existed is never read as verified.
+  const provenance = manifest.dependencyProvenance;
+  if (provenance === undefined) {
+    report.dependencyProvenance = {
+      status: DEPENDENCY_PROVENANCE_UNRECORDED,
+      nodeModulesSource: null,
+      lockfile: null,
+      packageManager: null,
+      declarations: [],
+      note: 'this snapshot records no dependency provenance: the host lockfile, the package manager and the linked module declarations were never pinned by it, so nothing about the dependencies can be verified offline',
+    };
+  } else {
+    let provenanceStatus = 'recorded';
+    try {
+      verifyDependencyProvenanceRecord(provenance, manifest);
+    } catch (error) {
+      if (!(error instanceof RefusalError)) throw error;
+      provenanceStatus = DEPENDENCY_PROVENANCE_MISMATCH;
+      if (!problems.some((entry) => entry.message === error.message)) add('provenance', error.message);
+    }
+    report.dependencyProvenance = {
+      status: provenanceStatus,
+      nodeModulesSource: typeof provenance?.nodeModulesSource === 'string' ? provenance.nodeModulesSource : null,
+      lockfile: provenance?.lockfile
+        ? { path: provenance.lockfile.path, sha256: provenance.lockfile.sha256, bytes: provenance.lockfile.bytes }
+        : null,
+      packageManager: provenance?.packageManager
+        ? {
+          field: provenance.packageManager.field,
+          name: provenance.packageManager.name,
+          version: provenance.packageManager.version,
+        }
+        : null,
+      declarations: (Array.isArray(provenance?.declarations) ? provenance.declarations : []).map((entry) => ({
+        module: entry?.module ?? null,
+        root: entry?.root ?? null,
+        sha256: entry?.declarations?.sha256 ?? null,
+        total: entry?.declarations?.total ?? null,
+      })),
+      note: provenanceStatus === 'recorded'
+        ? 'the recorded lockfile hash, package manager and module declarations are well formed and match the frozen modules; the host is not compared offline'
+        : 'the recorded dependency provenance does not hold and was refused',
+    };
+  }
+
+  // 4. Every archive: contained in the snapshot directory, byte exact, hash exact, and read
+  //    in memory down to the file list the manifest sealed. Nothing is extracted to disk.
+  const manifestDir = await realpath(dirname(manifestPath)).catch(() => resolve(dirname(manifestPath)));
+  const records = [
+    ...(Array.isArray(manifest.arms) ? manifest.arms : []).map((record) => ({ kind: 'arm', label: record?.arm, record })),
+    ...(Array.isArray(manifest.linkedModules) ? manifest.linkedModules : []).map((record) => ({ kind: 'module', label: record?.module, record })),
+  ].sort((left, right) => comparePaths(String(left.kind), String(right.kind))
+    || comparePaths(String(left.label), String(right.label)));
+
+  for (const { kind, label, record } of records) {
+    const entry = {
+      kind,
+      label: typeof label === 'string' ? label : null,
+      root: typeof record?.root === 'string' ? record.root : null,
+      archive: typeof record?.archive?.path === 'string' ? record.archive.path : null,
+      sha256: typeof record?.archive?.sha256 === 'string' ? record.archive.sha256 : null,
+      bytes: Number.isSafeInteger(record?.archive?.bytes) ? record.archive.bytes : null,
+      files: Array.isArray(record?.files) ? record.files.length : 0,
+      verifiedFiles: 0,
+      verifiedBytes: 0,
+      status: 'pass',
+    };
+    report.packages.push(entry);
+    const startedAt = problems.length;
+    const name = (kind === 'arm' ? 'arm ' : 'module ') + (entry.label ?? '?');
+    const archiveName = entry.archive;
+    if (archiveName === null || archiveName === '' || archiveName === '.' || archiveName === '..'
+      || archiveName.includes('/') || archiveName.includes('\\')) {
+      add('paths', name + ' archive name escapes the snapshot directory: ' + JSON.stringify(archiveName));
+      entry.status = 'refused';
+      continue;
+    }
+    const candidate = resolve(manifestDir, archiveName);
+    if (!isInside(manifestDir, candidate)) {
+      add('paths', name + ' archive resolves outside the snapshot directory: ' + archiveName);
+      entry.status = 'refused';
+      continue;
+    }
+    const resolvedArchive = await realpath(candidate).catch(() => null);
+    if (resolvedArchive === null) {
+      add('archives', name + ' archive is missing: ' + archiveName);
+      entry.status = 'refused';
+      continue;
+    }
+    if (!isInside(manifestDir, resolvedArchive)) {
+      add('paths', name + ' archive resolves outside the snapshot directory: ' + archiveName);
+      entry.status = 'refused';
+      continue;
+    }
+    const buffer = await readFile(resolvedArchive);
+    if (entry.bytes !== null && buffer.length !== entry.bytes) {
+      add('archives', name + ' archive length mismatch: expected ' + entry.bytes + ', got ' + buffer.length);
+    }
+    if (entry.sha256 !== null && sha256(buffer) !== entry.sha256) {
+      add('archives', name + ' archive sha256 mismatch: the package was modified');
+    }
+    if (problems.length > startedAt) {
+      entry.status = 'refused';
+      continue;
+    }
+    let entries;
+    try {
+      entries = readTar(buffer);
+    } catch (error) {
+      if (!(error instanceof RefusalError)) throw error;
+      add(/unsafe|absolute|escape/.test(error.message) ? 'paths' : 'archives',
+        name + ' archive cannot be read safely: ' + error.message);
+      entry.status = 'refused';
+      continue;
+    }
+    const expected = new Map((Array.isArray(record?.files) ? record.files : []).map((file) => [file?.path, file]));
+    const actual = new Map(entries.map((item) => [item.path, item]));
+    const mismatches = [];
+    for (const [path, file] of expected) {
+      const found = actual.get(path);
+      if (!found) { mismatches.push('missing ' + path); continue; }
+      if (sha256(found.data) !== file.sha256) { mismatches.push('sha256 mismatch ' + path); continue; }
+      if (Number.isSafeInteger(file.bytes) && found.data.length !== file.bytes) {
+        mismatches.push('byte length mismatch ' + path);
+        continue;
+      }
+      entry.verifiedFiles += 1;
+      entry.verifiedBytes += found.data.length;
+    }
+    for (const path of actual.keys()) {
+      if (!expected.has(path)) mismatches.push('unexpected ' + path);
+    }
+    if (mismatches.length > 0) {
+      add('contents', name + ' archive entries do not match the recorded file list: '
+        + mismatches.slice(0, 8).join('; ') + (mismatches.length > 8 ? ' (+' + (mismatches.length - 8) + ' more)' : ''));
+    }
+    entry.status = problems.length === startedAt ? 'pass' : 'refused';
+  }
+
+  return sealVerification(report, problems);
+}
+
+/** Fills in the check summary and the status of a verification report, deterministically. */
+function sealVerification(report, problems) {
+  const categories = new Set(problems.map((problem) => problem.category));
+  const provenanceStatus = report.dependencyProvenance?.status ?? DEPENDENCY_PROVENANCE_UNRECORDED;
+  report.checks = [
+    { id: 'manifest.selfHash', status: categories.has('selfHash') ? 'refused' : 'pass' },
+    { id: 'manifest.records', status: categories.has('records') ? 'refused' : 'pass' },
+    { id: 'packages.archives', status: categories.has('archives') ? 'refused' : 'pass' },
+    { id: 'packages.contents', status: categories.has('contents') ? 'refused' : 'pass' },
+    { id: 'packages.paths', status: categories.has('paths') ? 'refused' : 'pass' },
+    {
+      id: 'dependencyProvenance',
+      status: provenanceStatus === DEPENDENCY_PROVENANCE_UNRECORDED
+        ? DEPENDENCY_PROVENANCE_UNRECORDED
+        : provenanceStatus === DEPENDENCY_PROVENANCE_MISMATCH ? 'refused' : 'pass',
+    },
+  ];
+  report.problems = problems.map((problem) => problem.message);
+  report.status = problems.length === 0 ? 'pass' : 'refused';
+  return report;
+}
+
+/** Renders a verification report as deterministic text: one line per check and per reason. */
+export function formatVerification(report) {
+  const lines = [];
+  lines.push('verify: ' + report.status + ' (' + report.problems.length + ' problems)');
+  lines.push('manifest ' + report.manifest.file + ' sha256 ' + (report.manifest.sha256 ?? 'missing')
+    + ' self ' + (report.manifest.selfSha256 ?? 'missing'));
+  for (const check of report.checks) lines.push('  check ' + check.id + ': ' + check.status);
+  for (const pkg of report.packages) {
+    lines.push('  ' + pkg.kind + ' ' + (pkg.label ?? '?') + ': ' + pkg.status
+      + ' (' + (pkg.archive ?? 'missing') + ', ' + pkg.verifiedFiles + '/' + pkg.files
+      + ' files, ' + pkg.verifiedBytes + ' bytes)');
+  }
+  const provenance = report.dependencyProvenance;
+  if (provenance) {
+    lines.push('  dependencyProvenance: ' + provenance.status
+      + (provenance.lockfile ? ' lockfile ' + provenance.lockfile.path + ' ' + provenance.lockfile.sha256 : '')
+      + (provenance.packageManager ? ' packageManager ' + provenance.packageManager.field : '')
+      + (provenance.declarations.length > 0 ? ' declarations ' + provenance.declarations.length : '')
+      + ' -- ' + provenance.note);
+  }
+  for (const problem of report.problems) lines.push('refused: ' + problem);
+  return lines.join('\n');
+}
+
+/** Parses verify options. Anything else is a usage error: verify never guesses a flag. */
+function parseVerifyArgs(argv) {
+  const options = { manifest: undefined, json: false, help: false };
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    const equals = argument.indexOf('=');
+    const flag = equals === -1 ? argument : argument.slice(0, equals);
+    const inline = equals === -1 ? undefined : argument.slice(equals + 1);
+    if (flag === '--manifest') {
+      const value = inline ?? argv[(index += 1)];
+      if (value === undefined || value === '') throw new UsageError('--manifest requires a value');
+      options.manifest = value;
+      continue;
+    }
+    if (flag === '--json' || flag === '--help' || flag === '-h') {
+      if (inline !== undefined) throw new UsageError(flag + ' does not take a value');
+      if (flag === '--help' || flag === '-h') options.help = true;
+      else options.json = true;
+      continue;
+    }
+    throw new UsageError('unknown option for verify: ' + argument);
+  }
+  if (options.help) return options;
+  if (options.manifest === undefined) throw new UsageError('missing --manifest');
+  return options;
+}
+
+async function runVerify(argv) {
+  let options;
+  try {
+    options = parseVerifyArgs(argv);
+  } catch (error) {
+    console.error(error.message + '\n\n' + VERIFY_USAGE);
+    return 2;
+  }
+  if (options.help) {
+    console.log(VERIFY_USAGE);
+    return 0;
+  }
+  const report = await verifySnapshot({ manifest: options.manifest });
+  if (options.json) console.log(JSON.stringify(report, null, 2));
+  else console.log(formatVerification(report));
+  return report.status === 'pass' ? 0 : 3;
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

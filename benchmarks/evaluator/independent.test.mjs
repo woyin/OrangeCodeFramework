@@ -23,10 +23,16 @@
 //  14. the runner verifies that provenance after unpacking and fails closed on a drifted
 //      host lockfile, a changed declaration or a missing node_modules tree;
 //  15. a snapshot frozen before provenance existed still verifies and is recorded as
-//      "not_recorded", never as a verified dependency set.
+//      "not_recorded", never as a verified dependency set;
+//  16. verify checks a frozen package offline (self hash, archive sha256 and bytes, path
+//      escapes, dependency provenance) with exit codes 0/2/3, writes nothing, and reports
+//      a snapshot frozen before provenance as "not_recorded";
+//  17. verify refuses a tampered archive, a tampered self hash, a wrong archive byte
+//      length, an archive name or entry that escapes its root, and lists every reason;
+//  18. the run subcommand stays the default and keeps its own flag parsing.
 
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -98,6 +104,8 @@ import {
   runAcceptance,
   summarizeChecks,
   uncoveredFileDependencies,
+  VERIFICATION_KIND,
+  VERIFICATION_SCHEMA_VERSION,
   verifyDependencyProvenance,
 } from './independent.mjs';
 
@@ -1764,3 +1772,366 @@ test('a refused provenance still reaches the acceptance record', async (t) => {
   assert.equal(result.acceptance.environment, null);
   assert.equal(await stat(join(scratch, 'evidence', 'backend-build.log')).then(() => true, () => false), false);
 });
+
+// ------------------------------------------------------------ verify CLI ----
+
+/** Runs main() and returns what it printed, without polluting the test log. */
+async function captureMain(argv) {
+  const { log, error } = console;
+  const out = [];
+  const err = [];
+  console.log = (...args) => out.push(args.join(' '));
+  console.error = (...args) => err.push(args.join(' '));
+  let code;
+  try {
+    code = await main(argv);
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+  return { code, stdout: out.join('\n'), stderr: err.join('\n') };
+}
+
+/**
+ * Writes a complete snapshot: arm B, one linked module and, when requested, a sealed
+ * dependency provenance record. Returns everything a verify test needs to tamper with it.
+ */
+async function writeVerifiableSnapshot(directory, { provenance = true } = {}) {
+  const root = 'benchmarks/apps/arm-b';
+  const armEntries = [
+    { path: root + '/README.md', data: Buffer.from('arm b\n', 'utf8') },
+    { path: root + '/backend/go.mod', data: Buffer.from('module arm-b\n', 'utf8') },
+  ];
+  const armRecords = armEntries.map((entry) => ({
+    path: entry.path,
+    bytes: entry.data.length,
+    mode: '100644',
+    sha256: sha256(entry.data),
+  }));
+  const armArchive = createTar(armEntries.map((entry) => ({ path: entry.path, data: entry.data, mode: 0o644 })));
+  const packageJsonBytes = Buffer.from(JSON.stringify({ name: '@orangecode/core' }), 'utf8');
+  const moduleRecords = [{
+    path: 'packages/core/package.json',
+    bytes: packageJsonBytes.length,
+    mode: '100644',
+    sha256: sha256(packageJsonBytes),
+  }];
+  const moduleArchive = createTar([{ path: 'packages/core/package.json', data: packageJsonBytes, mode: 0o644 }]);
+  const base = {
+    excluded: [],
+    kind: 'arm',
+    label: 'B',
+    root,
+    archiveName: 'arm-b.tar',
+    files: armRecords,
+    totalBytes: armRecords.reduce((sum, file) => sum + file.bytes, 0),
+    archiveSha256: sha256(armArchive),
+    archiveBytes: armArchive.length,
+    contentSha256: contentDigest(armRecords),
+  };
+  const module = {
+    kind: 'linked',
+    module: '@orangecode/core',
+    root: 'packages/core',
+    archiveName: 'linked-core.tar',
+    files: moduleRecords,
+    excluded: [],
+    totalBytes: packageJsonBytes.length,
+    archiveSha256: sha256(moduleArchive),
+    archiveBytes: moduleArchive.length,
+    contentSha256: contentDigest(moduleRecords),
+  };
+  const dependencyProvenance = provenance
+    ? createDependencyProvenance({
+      lockfileBytes: Buffer.from('lockfileVersion: 9.0\n', 'utf8'),
+      rootPackageJsonBytes: Buffer.from(JSON.stringify({ packageManager: 'pnpm@10.32.1' }), 'utf8'),
+      declarations: [{ module: '@orangecode/core', root: 'packages/core', packageJsonBytes }],
+    })
+    : undefined;
+  const manifest = createManifest({ sourceCommit: COMMIT, sourceRef: 'HEAD', packages: [base, module], dependencyProvenance });
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'arm-b.tar'), armArchive);
+  await writeFile(join(directory, 'linked-core.tar'), moduleArchive);
+  const manifestPath = join(directory, 'manifest.json');
+  await writeFile(manifestPath, serializeManifest(manifest));
+  return { manifest, manifestPath, armArchive, armRecords, root, directory };
+}
+
+/** Re-seals a modified manifest so only the intended check can fail. */
+function reseal(manifest) {
+  const copy = structuredClone(manifest);
+  delete copy.manifestSha256;
+  copy.manifestSha256 = manifestDigest(copy);
+  return copy;
+}
+
+test('verify passes a complete snapshot, writes nothing and reports deterministically', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const snapshot = join(scratch, 'snapshot');
+  const written = await writeVerifiableSnapshot(snapshot);
+  const before = (await readdir(snapshot)).sort();
+
+  const first = await captureMain(['verify', '--manifest', written.manifestPath, '--json']);
+  const second = await captureMain(['verify', '--manifest', written.manifestPath, '--json']);
+  assert.equal(first.code, 0);
+  assert.equal(first.stderr, '');
+  // Determinism: two runs print byte-identical JSON, with no timestamp or host path inside.
+  assert.equal(first.stdout, second.stdout);
+  assert.doesNotMatch(first.stdout, /\d{4}-\d\d-\d\dT/);
+  assert.equal(first.stdout.includes(scratch), false);
+
+  const report = JSON.parse(first.stdout);
+  assert.equal(report.schemaVersion, VERIFICATION_SCHEMA_VERSION);
+  assert.equal(report.kind, VERIFICATION_KIND);
+  assert.equal(report.status, 'pass');
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.manifest.file, 'manifest.json');
+  assert.equal(report.manifest.sha256, sha256(Buffer.from(serializeManifest(written.manifest), 'utf8')));
+  assert.equal(report.manifest.selfSha256, written.manifest.manifestSha256);
+  assert.equal(report.sourceCommit, COMMIT);
+  for (const check of report.checks) {
+    assert.equal(check.status, 'pass', check.id + ' should pass');
+  }
+  assert.deepEqual(report.checks.map((check) => check.id), [
+    'manifest.selfHash',
+    'manifest.records',
+    'packages.archives',
+    'packages.contents',
+    'packages.paths',
+    'dependencyProvenance',
+  ]);
+  assert.equal(report.packages.length, 2);
+  const [arm, module] = report.packages;
+  assert.equal(arm.kind, 'arm');
+  assert.equal(arm.label, 'B');
+  assert.equal(arm.status, 'pass');
+  assert.equal(arm.verifiedFiles, arm.files);
+  assert.equal(arm.verifiedBytes, written.armRecords.reduce((sum, file) => sum + file.bytes, 0));
+  assert.equal(module.kind, 'module');
+  assert.equal(module.label, '@orangecode/core');
+  assert.equal(module.status, 'pass');
+  assert.equal(module.verifiedFiles, module.files);
+  // Recorded provenance: the lockfile hash format and the declarations are checked offline.
+  assert.equal(report.dependencyProvenance.status, 'recorded');
+  assert.match(report.dependencyProvenance.lockfile.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(report.dependencyProvenance.lockfile.path, 'pnpm-lock.yaml');
+  assert.equal(report.dependencyProvenance.packageManager.field, 'pnpm@10.32.1');
+  assert.deepEqual(report.dependencyProvenance.declarations.map((entry) => entry.root), ['packages/core']);
+
+  // Text output is deterministic too and names each check.
+  const text = await captureMain(['verify', '--manifest', written.manifestPath]);
+  assert.equal(text.code, 0);
+  assert.match(text.stdout, /^verify: pass \(0 problems\)$/m);
+  assert.match(text.stdout, /dependencyProvenance: recorded/);
+  assert.equal(text.stdout.includes(scratch), false);
+
+  // No writes: the snapshot directory is untouched and no scratch file appeared beside it.
+  assert.deepEqual((await readdir(snapshot)).sort(), before);
+  assert.deepEqual(await readdir(scratch), ['snapshot']);
+});
+
+test('verify refuses a tampered archive and names the reason', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const snapshot = join(scratch, 'snapshot');
+  const written = await writeVerifiableSnapshot(snapshot);
+  const archivePath = join(snapshot, 'arm-b.tar');
+  const original = await readFile(archivePath);
+  const tampered = Buffer.from(original);
+  tampered[tampered.length - 1] = tampered[tampered.length - 1] ^ 0x01;
+  await writeFile(archivePath, tampered);
+
+  const result = await captureMain(['verify', '--manifest', written.manifestPath]);
+  assert.equal(result.code, 3);
+  assert.match(result.stdout, /^verify: refused \(1 problems\)$/m);
+  assert.match(result.stdout, /^refused: arm B archive sha256 mismatch: the package was modified$/m);
+  assert.match(result.stdout, /check packages\.archives: refused/);
+  assert.match(result.stdout, /arm B: refused/);
+  // The untouched linked module still reports its own verified result.
+  assert.match(result.stdout, /module @orangecode\/core: pass/);
+
+  // A shorter archive keeps the byte length check separate from the hash check.
+  await writeFile(archivePath, original.subarray(0, original.length - 16));
+  const short = await captureMain(['verify', '--manifest', written.manifestPath]);
+  assert.equal(short.code, 3);
+  assert.match(short.stdout, /refused: arm B archive length mismatch: expected \d+, got \d+/);
+  assert.match(short.stdout, /refused: arm B archive sha256 mismatch/);
+});
+
+test('verify refuses a tampered self hash and a wrong recorded byte length', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const snapshot = join(scratch, 'snapshot');
+  const written = await writeVerifiableSnapshot(snapshot);
+  const manifestPath = join(snapshot, 'manifest.json');
+  const sealedText = await readFile(manifestPath, 'utf8');
+  const manifest = JSON.parse(sealedText);
+
+  // A file record edited after sealing: the self hash no longer matches, and it is the only reason.
+  const alteredFile = structuredClone(manifest);
+  alteredFile.arms[0].files[0].sha256 = 'd'.repeat(64);
+  await writeFile(manifestPath, JSON.stringify(alteredFile, null, 2) + '\n');
+  const selfHash = await captureMain(['verify', '--manifest', manifestPath]);
+  assert.equal(selfHash.code, 3);
+  // Both consequences are listed: the self hash no longer matches and the recorded file
+  // hash no longer describes the archive entry.
+  assert.equal((selfHash.stdout.match(/^refused: /gm) ?? []).length, 2);
+  assert.match(selfHash.stdout, /^refused: manifest self hash does not match: the manifest was modified after sealing$/m);
+  assert.match(selfHash.stdout, /^refused: arm B archive entries do not match the recorded file list: sha256 mismatch /m);
+  assert.match(selfHash.stdout, /check manifest\.selfHash: refused/);
+  assert.match(selfHash.stdout, /check packages\.contents: refused/);
+
+  // A manifest sealed with a wrong archive byte count: the archive is otherwise intact.
+  const wrongBytes = structuredClone(manifest);
+  wrongBytes.arms[0].archive.bytes = wrongBytes.arms[0].archive.bytes + 1;
+  await writeFile(manifestPath, serializeManifest(reseal(wrongBytes)));
+  const bytes = await captureMain(['verify', '--manifest', manifestPath]);
+  assert.equal(bytes.code, 3);
+  assert.match(bytes.stdout, /^refused: arm B archive length mismatch: expected \d+, got \d+$/m);
+  assert.equal(bytes.stdout.includes('sha256 mismatch'), false);
+  await writeFile(manifestPath, sealedText);
+});
+
+test('verify lists every reason at once', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const snapshot = join(scratch, 'snapshot');
+  const written = await writeVerifiableSnapshot(snapshot);
+  // Tamper the archive and the manifest self hash together.
+  const manifest = structuredClone(written.manifest);
+  manifest.sourceRef = 'refs/heads/other';
+  await writeFile(join(snapshot, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  const archivePath = join(snapshot, 'arm-b.tar');
+  const tampered = Buffer.from(await readFile(archivePath));
+  tampered[0] = tampered[0] ^ 0xff;
+  await writeFile(archivePath, tampered);
+
+  const result = await captureMain(['verify', '--manifest', written.manifestPath]);
+  assert.equal(result.code, 3);
+  const report = JSON.parse((await captureMain(['verify', '--manifest', written.manifestPath, '--json'])).stdout);
+  assert.equal(report.status, 'refused');
+  assert.equal(report.problems.length >= 2, true);
+  assert.equal((result.stdout.match(/^refused: /gm) ?? []).length, report.problems.length);
+  assert.equal(report.problems.some((line) => /self hash does not match/.test(line)), true);
+  assert.equal(report.problems.some((line) => /archive sha256 mismatch/.test(line)), true);
+});
+
+test('verify passes a legacy snapshot and marks its provenance not_recorded', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const snapshot = join(scratch, 'snapshot');
+  const written = await writeVerifiableSnapshot(snapshot, { provenance: false });
+  assert.equal(written.manifest.dependencyProvenance, undefined);
+
+  const json = await captureMain(['verify', '--manifest', written.manifestPath, '--json']);
+  assert.equal(json.code, 0);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.status, 'pass');
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.dependencyProvenance.status, DEPENDENCY_PROVENANCE_UNRECORDED);
+  assert.equal(report.dependencyProvenance.lockfile, null);
+  assert.equal(report.dependencyProvenance.packageManager, null);
+  assert.deepEqual(report.dependencyProvenance.declarations, []);
+  assert.match(report.dependencyProvenance.note, /records no dependency provenance/);
+  // Never read as a verified dependency set: no field and no check claims "verified".
+  assert.equal(report.checks.some((check) => check.status === DEPENDENCY_PROVENANCE_VERIFIED), false);
+  assert.equal(report.checks.some((check) => check.status === 'pass' && check.id === 'dependencyProvenance'), false);
+  const provenanceCheck = report.checks.find((check) => check.id === 'dependencyProvenance');
+  assert.equal(provenanceCheck.status, DEPENDENCY_PROVENANCE_UNRECORDED);
+  for (const check of report.checks.filter((entry) => entry.id !== 'dependencyProvenance')) {
+    assert.equal(check.status, 'pass', check.id + ' should pass');
+  }
+
+  const text = await captureMain(['verify', '--manifest', written.manifestPath]);
+  assert.equal(text.code, 0);
+  assert.match(text.stdout, /check dependencyProvenance: not_recorded/);
+  assert.match(text.stdout, /dependencyProvenance: not_recorded -- this snapshot records no dependency provenance/);
+});
+
+test('verify refuses archive names and entries that escape their root', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const snapshot = join(scratch, 'snapshot');
+  const written = await writeVerifiableSnapshot(snapshot);
+  const manifestPath = join(snapshot, 'manifest.json');
+  const sealedText = await readFile(manifestPath, 'utf8');
+
+  // 1. An archive name that leaves the snapshot directory, re-sealed so only the path fails.
+  const escapingName = structuredClone(written.manifest);
+  escapingName.arms[0].archive.path = '../escape.tar';
+  await writeFile(manifestPath, serializeManifest(reseal(escapingName)));
+  const named = await captureMain(['verify', '--manifest', manifestPath]);
+  assert.equal(named.code, 3);
+  assert.match(named.stdout, /^refused: arm B archive name escapes the snapshot directory: "\.\.\/escape\.tar"$/m);
+  assert.match(named.stdout, /check packages\.paths: refused/);
+  await writeFile(manifestPath, sealedText);
+
+  // 2. An archive entry that traverses out of the extraction root, re-sealed with its real hash.
+  const traversing = renameEntry(written.armArchive, '../../escape.txt');
+  const escapeDir = join(scratch, 'escape');
+  await mkdir(escapeDir, { recursive: true });
+  await writeFile(join(escapeDir, 'arm-b.tar'), traversing);
+  await writeFile(join(escapeDir, 'linked-core.tar'), await readFile(join(snapshot, 'linked-core.tar')));
+  const escapeManifest = structuredClone(written.manifest);
+  escapeManifest.arms[0].archive.sha256 = sha256(traversing);
+  escapeManifest.arms[0].archive.bytes = traversing.length;
+  const escapePath = join(escapeDir, 'manifest.json');
+  await writeFile(escapePath, serializeManifest(reseal(escapeManifest)));
+  const entry = await captureMain(['verify', '--manifest', escapePath]);
+  assert.equal(entry.code, 3);
+  assert.match(entry.stdout, /^refused: arm B archive cannot be read safely: archive entry path is unsafe: \.\.\/\.\.\/escape\.txt$/m);
+  assert.match(entry.stdout, /check packages\.paths: refused/);
+
+  // 3. An archive that is a symlink to a file outside the snapshot directory.
+  const linkDir = join(scratch, 'linked');
+  await mkdir(linkDir, { recursive: true });
+  await writeFile(join(scratch, 'outside.tar'), written.armArchive);
+  await symlink(join('..', 'outside.tar'), join(linkDir, 'arm-b.tar'));
+  await writeFile(join(linkDir, 'linked-core.tar'), await readFile(join(snapshot, 'linked-core.tar')));
+  await writeFile(join(linkDir, 'manifest.json'), sealedText);
+  const linked = await captureMain(['verify', '--manifest', join(linkDir, 'manifest.json')]);
+  assert.equal(linked.code, 3);
+  assert.match(linked.stdout, /^refused: arm B archive resolves outside the snapshot directory: arm-b\.tar$/m);
+  assert.match(linked.stdout, /check packages\.paths: refused/);
+});
+
+test('verify reports a missing manifest and invalid JSON as refusals', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const missing = await captureMain(['verify', '--manifest', join(scratch, 'absent.json')]);
+  assert.equal(missing.code, 3);
+  assert.match(missing.stdout, /^refused: cannot read the snapshot manifest: absent\.json$/m);
+
+  const broken = join(scratch, 'broken.json');
+  await writeFile(broken, '{"kind": "ocf-cms-arm-snapshot",');
+  const invalid = await captureMain(['verify', '--manifest', broken, '--json']);
+  assert.equal(invalid.code, 3);
+  const report = JSON.parse(invalid.stdout);
+  assert.equal(report.status, 'refused');
+  assert.match(report.problems[0], /not valid JSON/);
+  assert.equal(report.manifest.sha256, sha256(Buffer.from('{"kind": "ocf-cms-arm-snapshot",', 'utf8')));
+});
+
+test('verify rejects unknown flags as usage errors and leaves run as the default', async (t) => {
+  const scratch = await scratchDirectory(t);
+  const manifestPath = join(scratch, 'manifest.json');
+  for (const argv of [
+    ['verify'],
+    ['verify', '--json'],
+    ['verify', '--manifest'],
+    ['verify', '--manifest', ''],
+    ['verify', '--manifest', manifestPath, '--arm', 'B'],
+    ['verify', '--manifest', manifestPath, '--out', scratch],
+    ['verify', '--manifest', manifestPath, '--json=1'],
+    ['verify', '--bogus'],
+  ]) {
+    const result = await captureMain(argv);
+    assert.equal(result.code, 2, JSON.stringify(argv) + ' should be a usage error');
+    assert.match(result.stderr, /Usage: node benchmarks\/evaluator\/independent\.mjs verify/);
+    assert.equal(result.stdout, '');
+  }
+  const help = await captureMain(['verify', '--help']);
+  assert.equal(help.code, 0);
+  assert.match(help.stdout, /verify --manifest <manifest\.json> \[--json\]/);
+  assert.match(help.stdout, /0  every check passed/);
+  // The run subcommand still parses its own flags, explicitly and as the default.
+  assert.equal(await quietly(() => main(['--help'])), 0);
+  assert.equal(await quietly(() => main(['run', '--help'])), 0);
+  assert.equal((await captureMain(['run', '--manifest', manifestPath, '--arm', 'Z', '--out', scratch])).code, 2);
+  assert.equal((await captureMain(['verify', '--help'])).stderr, '');
+});
+
