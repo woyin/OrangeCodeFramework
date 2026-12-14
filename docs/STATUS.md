@@ -181,9 +181,11 @@ M3 核查期间定位并修复的缺陷：
 - 新增 `scripts/pilot-provider-adapter.mjs`：把实时 token/工具/时限强制做成可注入的 provider 适配器，含输入预检、输出上限、工具调用计数与中止；仅本地假服务测试，尚未接入真实端点，因此 D1 的 token 上限仍只靠提示声明。
 - 新增 `benchmarks/analysis/stage2-e1.mjs`：E1 绿地任务的 prepare/accept 脚手架。prepare 对 T01–T04 生成 fresh workspace 并输出确定性哈希（两次一致）；accept 构建并启动隔离后端、执行公开与隐藏验收，隐藏用例缺失时明确记 `not_covered`，全程拒绝模型调用。实跑 T01：公开 CMS 检查因 starter 不是完整 CMS 而失败，`not_covered` 记录隐藏用例仅覆盖 T06/T08/T15；这是脚手架的真实结果，不是通过。
 - 新增 `benchmarks/analysis/stage2-e2.mjs`：E2 维护任务的 prepare/accept/evolve 脚手架，输出必须落在仓库外。实跑：T05 prepare 两臂一致、T05 accept 公开 CMS-05/06 12/12 通过但无隐藏断言；T06 注入后 B 臂 accept 观察到缺陷；五类注入任务 T06/T09/T10/T13/T14 静态一致性全部 `consistent=true`；evolve 两臂 dry-run 各 8 步、`executed:false`。运行期注入一致性未两臂全跑，属已知缺口。
+- 新增 `benchmarks/evaluator/independent.mjs verify`：不启动数据库即可校验 manifest 自哈希、归档 sha256/bytes、路径逃逸与依赖来源。实跑：`cms-fc22abda2388` 与旧快照均 `status=pass`；旧快照 provenance 记 `not_recorded`。
 - 新增 `benchmarks/analysis/pilot-report.mjs`：把 18 次 Pilot 记录汇总为确定性 `report.json` 与 `report.md`（按 arm/task 的通过率、费用、token 与墙钟分位、失败清单）。实跑：18 次 17 通过、$2.020565，token p50 4,525,884 / p95 7,670,622，18 次均超声明 token 上限；缓存输入 token 在证据中缺失，报告写 `null`，不用 0 代替。报告只作描述性统计。
+- 新增 `benchmarks/analysis/stage2-e3.mjs`：E3 消融脚手架，24 cell（T06/T08/T13/T15 × 3 reps × E/E-no-context），固定种子、路径仓库外。实跑：plan 生成 24 cell；E 与 E-no-context 各 prepare 一次并记录差异哈希；accept 真实 PostgreSQL 跑 T06/T08/T13，T08 在未实施基线上失败属预期，T13 因隐藏用例缺失记 `not_covered`。消融只能由工作区入口与记录策略强制，宿主直接调用仓库 CLI 仍可绕过，属工具层固有边界。
 - 新增 `benchmarks/analysis/stage2-qualify.mjs`：从 B/E acceptance 与 D2 manifest 生成未签署资格 draft（`formal:false`、`signed:false`、`reviewer:null`），并校验签署记录与 draft 哈希一致。实跑：draft 覆盖 B/E，验证未签署 draft 被拒（7 项原因，退出 3）。工具不写 `signed:true`，签名非密码学签名，评审者身份仍需人工核实。
-- 测试：`corepack pnpm test:m0` 521/521。
+- 测试：`corepack pnpm test:m0` 542/542。
 - 仍未具备：外部独立评审签署、模型/单价冻结记录、预算批准文件。缺一项即拒绝进入 Stage-2。
 
 ## M6 证据（基准脚手架、真实运行时负载与离线报告）
