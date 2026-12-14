@@ -5,9 +5,11 @@
 // before a single cell may run:
 //
 //   1. d2-manifest          the sealed D2 arm snapshot re-verifies: self hash, archives and their entries
-//   2. independent-qualification  a signed independent review record with formal: true covers every arm
-//   3. budget-approval      a signed approval covers this exact plan id and every ceiling in it
-//   4. trusted-provider     the host injected a provider module and it matches the frozen provider record
+//   2. independent-qualification  a signed independent review record with formal: true, a named reviewer,
+//                          coverage of B and E, and the verified D2 manifest plus acceptance hashes cited
+//   3. budget-approval      a signed approval names this exact plan id and every ceiling in it, within $100
+//   4. trusted-provider     a frozen provider/model/price record with explicit unit prices AND the host
+//                          injected provider module, whose model is the frozen model
 //
 // Any missing gate exits 3 with the reason and a copy-pasteable command that reproduces the refusal. A
 // plan that freezes no provider/model/price can never pass gate 4: the D2 arm package pins arm bytes
@@ -27,10 +29,18 @@ import { parseArgs } from 'node:util';
 import { runPilotBudgeted } from '../../scripts/pilot-budget.mjs';
 import { validateProvider } from '../../scripts/pilot-live.mjs';
 import { PROVIDER_FREEZE_KIND, planStage2 } from './stage2-plan.mjs';
+import {
+  BUDGET_APPROVAL_KIND,
+  MAX_BUDGET_USD,
+  QUALIFICATION_KIND,
+  validateBudgetApproval,
+  validateProviderFreeze,
+  validateQualification,
+} from './stage2-records.mjs';
+
+export { BUDGET_APPROVAL_KIND, QUALIFICATION_KIND };
 
 export const RUN_SCHEMA_VERSION = '1.0';
-export const QUALIFICATION_KIND = 'stage2-qualification';
-export const BUDGET_APPROVAL_KIND = 'stage2-budget-approval';
 export const DRY_RUN_KIND = 'stage2-run-dry-run';
 export const REFUSAL_KIND = 'stage2-run-refusal';
 export const SUMMARY_KIND = 'stage2-run-summary';
@@ -41,10 +51,6 @@ export const SKELETON_BLOCKER = 'executor skeleton: prompt assembly, workspace p
   + 'independent analysis are not implemented, so no Stage-2 result is claimed';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
-const QUALIFICATION_KEYS = new Set(['schemaVersion', 'kind', 'formal', 'independentReview', 'arms', 'notes']);
-const REVIEW_KEYS = new Set(['signed', 'signedBy', 'role', 'signedAt', 'selfProduced']);
-const APPROVAL_KEYS = new Set(['schemaVersion', 'kind', 'approved', 'approvedBy', 'approvedAt', 'planId', 'limits', 'notes']);
-const APPROVAL_LIMIT_KEYS = new Set(['tokenCeilingTotal', 'toolCallCeilingTotal', 'wallSecondsTotal', 'usdCeiling']);
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
 
 export class Stage2RunError extends Error {
@@ -59,22 +65,6 @@ class GateFailure extends Error {}
 
 const fail = (message) => {
   throw new GateFailure(message);
-};
-const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const isIsoTimestamp = (value) => typeof value === 'string' && value.trim() !== '' && !Number.isNaN(Date.parse(value));
-const nonEmptyString = (value, label) => {
-  if (typeof value !== 'string' || value.trim() === '') fail(label + ' must be a non-empty string');
-  return value;
-};
-const checkKeys = (object, allowed, label) => {
-  if (!isPlainObject(object)) fail(label + ' must be a JSON object');
-  const unknown = Object.keys(object).filter((key) => !allowed.has(key));
-  if (unknown.length > 0) fail(label + ' has keys this executor does not verify: ' + unknown.join(', '));
-  return object;
-};
-const ceiling = (value, label) => {
-  if (!Number.isFinite(value) || value < 0) fail(label + ' must be a finite non-negative number');
-  return value;
 };
 const posixFrom = (root, path) => relative(root, path).split(sep).join('/');
 
@@ -161,33 +151,27 @@ export function gateFrozenManifest({ root, proposalPath, manifestPath, providerF
  */
 export function gateIndependentQualification({ root, path, plan, outDir, paths }) {
   const reproduce = reproduceCommand(paths, outDir);
+  const requiredArms = plan.protocol.primaryArms;
   const hint = 'obtain a signed independent qualification record (kind ' + QUALIFICATION_KIND
-    + ', formal true, independentReview.signed true) covering arms ' + plan.protocol.primaryArms.concat(
-      plan.experiments.find((experiment) => experiment.id === 'E3').arms.filter((arm) => !plan.protocol.primaryArms.includes(arm)),
-    ).join(', ');
+    + ', formal true, independentReview.signed true, independentReview.signedBy naming the reviewer) covering arms '
+    + requiredArms.join(', ') + ', and citing the verified D2 manifest sha256 plus one acceptance sha256 per arm'
+    + ' (node benchmarks/analysis/stage2-records.mjs --kind qualify)';
   if (path === undefined) {
     return gateFail('independent-qualification', 'no independent qualification record was supplied', reproduce, hint);
   }
   try {
     const record = readRecord(root, path, 'independent qualification record');
-    const value = checkKeys(record.value, QUALIFICATION_KEYS, 'qualification record');
-    if (value.kind !== QUALIFICATION_KIND) fail('qualification record kind must be ' + QUALIFICATION_KIND);
-    if (value.formal !== true) fail('qualification record formal is ' + String(value.formal) + '; only formal: true qualifies');
-    const review = checkKeys(value.independentReview, REVIEW_KEYS, 'qualification record independentReview');
-    if (review.signed !== true) fail('independentReview.signed is ' + String(review.signed) + '; an unsigned review cannot qualify');
-    nonEmptyString(review.signedBy, 'independentReview.signedBy');
-    if (review.selfProduced === true) fail('independentReview.selfProduced is true; self-produced evidence cannot qualify');
-    if (review.signedAt !== undefined) {
-      if (!isIsoTimestamp(review.signedAt)) fail('independentReview.signedAt must be an ISO timestamp');
-    }
-    if (!Array.isArray(value.arms) || value.arms.length === 0) fail('qualification record arms must be a non-empty array');
-    const required = [...new Set(plan.experiments.flatMap((experiment) => experiment.arms))].sort();
-    const missing = required.filter((arm) => !value.arms.includes(arm));
-    if (missing.length > 0) fail('qualification record covers no clearance for arm(s): ' + missing.join(', '));
+    const validation = validateQualification(record.value, {
+      requiredArms,
+      manifestSha256: plan.source.d2Manifest.sha256,
+    });
+    // Every failing field is reported at once, so an operator sees the whole contract rather than the
+    // first missing key. The validator owns the contract; this gate only reads its verdict.
+    if (!validation.ok) fail(validation.problems.join('; '));
     return gateOk('independent-qualification', {
       record: record.path,
-      reviewer: review.signedBy,
-      arms: value.arms.slice().sort(),
+      reviewer: validation.values.reviewer,
+      arms: validation.values.arms,
     });
   } catch (error) {
     // A supplied record that cannot be read or validated is a refusal, never a usage error: the gate
@@ -207,45 +191,23 @@ export function gateBudgetApproval({ root, path, plan, outDir, paths }) {
   const budget = plan.budget;
   const required = 'token ceiling ' + budget.tokenCeilingTotal + ', tool call ceiling ' + budget.toolCallCeilingTotal
     + ', wall ceiling ' + budget.wallSecondsTotal + 's'
-    + (budget.worstCaseUsd === null ? '' : ', USD ceiling ' + budget.worstCaseUsd);
+    + (budget.worstCaseUsd === null
+      ? ''
+      : ', USD ceiling between ' + budget.worstCaseUsd + ' and ' + MAX_BUDGET_USD + ' USD');
   const hint = 'obtain a signed budget approval (kind ' + BUDGET_APPROVAL_KIND + ', approved true, planId ' + plan.planId
-    + ') covering ' + required;
+    + ') covering ' + required + ' (node benchmarks/analysis/stage2-records.mjs --kind budget --plan <plan.json>)';
   if (path === undefined) {
     return gateFail('budget-approval', 'no budget approval record was supplied', reproduce, hint);
   }
   try {
     const record = readRecord(root, path, 'budget approval record');
-    const value = checkKeys(record.value, APPROVAL_KEYS, 'budget approval record');
-    if (value.kind !== BUDGET_APPROVAL_KIND) fail('budget approval kind must be ' + BUDGET_APPROVAL_KIND);
-    if (value.approved !== true) fail('budget approval approved is ' + String(value.approved) + '; only approved: true unlocks execution');
-    nonEmptyString(value.approvedBy, 'budget approval approvedBy');
-    if (value.approvedAt !== undefined && !isIsoTimestamp(value.approvedAt)) fail('budget approval approvedAt must be an ISO timestamp');
-    nonEmptyString(value.planId, 'budget approval planId');
-    if (value.planId !== plan.planId) {
-      fail('budget approval names plan ' + value.planId + ' but this run is plan ' + plan.planId
-        + '; an approval never carries over to a different plan');
-    }
-    const limits = checkKeys(value.limits, APPROVAL_LIMIT_KEYS, 'budget approval limits');
-    ceiling(limits.tokenCeilingTotal, 'budget approval limits.tokenCeilingTotal');
-    ceiling(limits.toolCallCeilingTotal, 'budget approval limits.toolCallCeilingTotal');
-    ceiling(limits.wallSecondsTotal, 'budget approval limits.wallSecondsTotal');
-    if (limits.tokenCeilingTotal < budget.tokenCeilingTotal) {
-      fail('budget approval token ceiling ' + limits.tokenCeilingTotal + ' is below the plan ceiling ' + budget.tokenCeilingTotal);
-    }
-    if (limits.toolCallCeilingTotal < budget.toolCallCeilingTotal) {
-      fail('budget approval tool call ceiling ' + limits.toolCallCeilingTotal + ' is below the plan ceiling ' + budget.toolCallCeilingTotal);
-    }
-    if (limits.wallSecondsTotal < budget.wallSecondsTotal) {
-      fail('budget approval wall ceiling ' + limits.wallSecondsTotal + 's is below the plan ceiling ' + budget.wallSecondsTotal + 's');
-    }
-    if (budget.worstCaseUsd !== null) {
-      if (limits.usdCeiling === undefined) fail('budget approval must set limits.usdCeiling because a frozen provider record supplies prices');
-      ceiling(limits.usdCeiling, 'budget approval limits.usdCeiling');
-      if (limits.usdCeiling < budget.worstCaseUsd) {
-        fail('budget approval USD ceiling ' + limits.usdCeiling + ' is below the plan worst case ' + budget.worstCaseUsd);
-      }
-    }
-    return gateOk('budget-approval', { record: record.path, approvedBy: value.approvedBy, limits });
+    const validation = validateBudgetApproval(record.value, { plan });
+    if (!validation.ok) fail(validation.problems.join('; '));
+    return gateOk('budget-approval', {
+      record: record.path,
+      approvedBy: validation.values.approvedBy,
+      limits: validation.values.limits,
+    });
   } catch (error) {
     return gateFail('budget-approval', error.message, reproduce, hint);
   }
@@ -270,17 +232,38 @@ function normalizeProvider(raw) {
  *
  * The plan must also freeze which model and prices were approved. The D2 arm package pins arm bytes
  * only, so a plan without a frozen provider record is refused here instead of running an unpriced
- * model; that refusal is the gate doing its job, not a configuration detail to relax.
+ * model; that refusal is the gate doing its job, not a configuration detail to relax. Two independent
+ * artifacts are required and neither implies the other: the freeze record is content-validated (fixed
+ * provider and model, both unit prices written out as numbers) and the host must inject a provider
+ * module whose model is that frozen model.
  */
-export async function gateTrustedProvider({ root, path, plan, dryRun, outDir, paths }) {
+export async function gateTrustedProvider({
+  root, path, providerFreezePath, plan, dryRun, outDir, paths,
+}) {
   const reproduce = reproduceCommand(paths, outDir, dryRun ? '--dry-run' : undefined);
-  const frozen = plan.protocol.provider;
-  if (frozen.frozen !== true) {
-    return gateFail('trusted-provider', 'no provider, model or price is frozen for this plan', reproduce,
-      'freeze the provider, model and prices in a ' + PROVIDER_FREEZE_KIND
-        + ' record and rebuild the plan with --provider-freeze; an unfrozen model is never executed or priced');
+  const freezeHint = 'freeze the provider, model and both unit prices in a ' + PROVIDER_FREEZE_KIND
+    + ' record and rebuild the plan with --provider-freeze; a missing price is never inferred from a model name';
+  if (providerFreezePath === undefined) {
+    return gateFail('trusted-provider', 'no provider, model or price is frozen for this plan', reproduce, freezeHint);
   }
-  const frozenModel = frozen.model;
+  let freeze;
+  try {
+    const record = readRecord(root, providerFreezePath, 'frozen provider record');
+    const validation = validateProviderFreeze(record.value);
+    if (!validation.ok) fail(validation.problems.join('; '));
+    if (plan.protocol.provider.frozen !== true) {
+      fail('the plan cites no frozen provider even though a freeze record was supplied; rebuild the plan with '
+        + '--provider-freeze ' + record.path);
+    }
+    if (plan.protocol.provider.model !== validation.values.model) {
+      fail('the plan freezes model ' + plan.protocol.provider.model + ' but the record freezes '
+        + validation.values.model + '; rebuild the plan from this exact record');
+    }
+    freeze = { record: record.path, ...validation.values };
+  } catch (error) {
+    return gateFail('trusted-provider', error.message, reproduce, freezeHint);
+  }
+  const frozenModel = freeze.model;
   const hint = 'inject the trusted provider module from the host process; it must export a provider whose model is '
     + frozenModel + ' (the model named by the frozen provider record)';
   if (path === undefined) {
@@ -293,7 +276,9 @@ export async function gateTrustedProvider({ root, path, plan, dryRun, outDir, pa
     return gateFail('trusted-provider', error.message, reproduce, hint);
   }
   if (dryRun) {
-    return gateOk('trusted-provider', { module: file.display, loaded: false, model: null });
+    return gateOk('trusted-provider', {
+      module: file.display, loaded: false, model: null, providerFreeze: freeze.record,
+    });
   }
   let namespace;
   try {
@@ -311,6 +296,7 @@ export async function gateTrustedProvider({ root, path, plan, dryRun, outDir, pa
     loaded: true,
     model: provider.model,
     provider: provider.provider + '/' + provider.providerId,
+    providerFreeze: freeze.record,
     private: { provider },
   });
 }
@@ -325,6 +311,7 @@ const serializeGates = (gates) => gates.map((gate) => ({
   ...(gate.record === undefined ? {} : { record: gate.record }),
   ...(gate.reviewer === undefined ? {} : { reviewer: gate.reviewer }),
   ...(gate.module === undefined ? {} : { module: gate.module, loaded: gate.loaded ?? null, model: gate.model ?? null }),
+  ...(gate.providerFreeze === undefined ? {} : { providerFreeze: gate.providerFreeze }),
   ...(gate.limits === undefined ? {} : { limits: gate.limits }),
 }));
 
@@ -472,7 +459,13 @@ export async function runStage2(options) {
     gates.push(gateIndependentQualification({ root, path: paths.qualificationPath, plan, outDir, paths }));
     gates.push(gateBudgetApproval({ root, path: paths.approvalPath, plan, outDir, paths }));
     gates.push(await gateTrustedProvider({
-      root, path: paths.providerModulePath, plan, dryRun, outDir, paths,
+      root,
+      path: paths.providerModulePath,
+      providerFreezePath: paths.providerFreezePath,
+      plan,
+      dryRun,
+      outDir,
+      paths,
     }));
   }
   const ready = gates.every((gate) => gate.ok);

@@ -89,7 +89,7 @@ function reseal(fixture, mutate) {
 }
 
 /** The model and prices Stage-2 is allowed to spend on; the D2 arm package pins none of them. */
-function providerFreeze(fixture, mutate = () => {}) {
+function providerFreeze(fixture, mutate = () => {}, name = 'provider-freeze.json') {
   const record = {
     schemaVersion: '1.0',
     kind: 'stage2-provider-freeze',
@@ -97,18 +97,34 @@ function providerFreeze(fixture, mutate = () => {}) {
     provider: {
       id: 'test-provider',
       model: 'fake/model-1',
-      pricing: { inputPerMillionTokensUsd: 3, outputPerMillionTokensUsd: 15 },
+      // Prices low enough that the plan worst case stays inside the frozen $100 approval envelope:
+      // 12.6M ceiling tokens at the higher rate is 63 USD.
+      pricing: { inputPerMillionTokensUsd: 1, outputPerMillionTokensUsd: 5 },
     },
     notes: 'stage2 run test fixture',
   };
   mutate(record);
-  const path = join(fixture.dir, 'provider-freeze.json');
+  const path = join(fixture.dir, name);
   writeFileSync(path, json(record));
   return path;
 }
 
 function plan(fixture, providerFreezePath) {
   return planStage2({ root: repo, manifestPath: fixture.manifestPath, providerFreezePath }).plan;
+}
+
+/** One per-arm acceptance record, cited by its own digest so the citation covers real bytes. */
+function acceptanceCitation(fixture, arm) {
+  const path = join(fixture.dir, 'acceptance-' + arm + '.json');
+  writeFileSync(path, json({
+    schemaVersion: '1.0',
+    kind: 'independent-qualification-acceptance',
+    arm,
+    verifier: 'external-evaluator@example.test',
+    full: true,
+    notRun: [],
+  }));
+  return { arm, path: rel(path), sha256: sha256(readFileSync(path)) };
 }
 
 function qualificationRecord(fixture, mutate = () => {}) {
@@ -123,6 +139,13 @@ function qualificationRecord(fixture, mutate = () => {}) {
       signedAt: '2026-12-13T00:00:00.000Z',
     },
     arms: ['B', 'E', 'E-no-context'],
+    citations: {
+      d2Manifest: {
+        path: rel(fixture.manifestPath),
+        sha256: sha256(readFileSync(fixture.manifestPath, 'utf8')),
+      },
+      acceptance: ['B', 'E'].map((arm) => acceptanceCitation(fixture, arm)),
+    },
     notes: 'independent review of every arm in the Stage-2 protocol',
   };
   mutate(record);
@@ -284,6 +307,94 @@ test('each of the four missing prerequisites is refused with exit 3 and a reprod
     assert.ok(written.blockers.some((blocker) => blocker.startsWith(testCase.name + ': ')));
     if (testCase.blocked !== undefined) assert.match(result.stdout, testCase.blocked);
   }
+});
+
+test('a qualification record is refused when it covers one arm or cites no verified hash', (t) => {
+  const fixture = freeze(t);
+  const freezePath = providerFreeze(fixture);
+  const base = {
+    approval: approvalRecord(fixture, () => {}, plan(fixture, freezePath)),
+    provider: providerModule(fixture).path,
+    providerFreezePath: freezePath,
+    dryRun: true,
+  };
+  const cases = [
+    ['one-arm', (record) => { record.arms = ['B']; }, /arms cover no clearance for arm\(s\): E/],
+    ['no-citations', (record) => { delete record.citations; }, /citations must be a JSON object citing the D2 manifest hash/],
+    ['no-acceptance-hash', (record) => {
+      record.citations.acceptance = record.citations.acceptance.filter((entry) => entry.arm !== 'E');
+    }, /cites no acceptance hash for arm E/],
+    ['other-manifest', (record) => { record.citations.d2Manifest.sha256 = '0'.repeat(64); },
+      /citations\.d2Manifest\.sha256 is 0{64} but the verified D2 manifest hashes to/],
+  ];
+  for (const [name, mutate, pattern] of cases) {
+    const out = join(fixture.dir, 'record-' + name);
+    const result = cli(runArgs(fixture, { ...base, qualification: qualificationRecord(fixture, mutate), out }));
+    assert.equal(result.status, 3, name + ': ' + result.stdout);
+    assert.match(result.stdout, /refused independent-qualification: /);
+    assert.match(result.stdout, pattern, name);
+    const written = JSON.parse(readFileSync(join(out, 'dry-run.json'), 'utf8'));
+    assert.equal(written.ready, false);
+    assert.ok(written.blockers.some((blocker) => blocker.startsWith('independent-qualification: ')), name);
+  }
+});
+
+test('a budget approval over $100 and a provider record without explicit prices are both refused', (t) => {
+  const fixture = freeze(t);
+  const provider = providerModule(fixture);
+  const freezePath = providerFreeze(fixture);
+  const pricedPlan = plan(fixture, freezePath);
+  assert.ok(pricedPlan.budget.worstCaseUsd <= 100, 'the fixture plan must fit the $100 envelope');
+
+  const overBudgetOut = join(fixture.dir, 'over-budget');
+  const overBudget = cli(runArgs(fixture, {
+    qualification: qualificationRecord(fixture),
+    approval: approvalRecord(fixture, (record) => { record.limits.usdCeiling = 101; }, pricedPlan),
+    provider: provider.path,
+    providerFreezePath: freezePath,
+    out: overBudgetOut,
+    dryRun: true,
+  }));
+  assert.equal(overBudget.status, 3, overBudget.stdout);
+  assert.match(overBudget.stdout, /refused budget-approval: .*limits\.usdCeiling 101 exceeds the approved maximum of 100 USD/);
+
+  // A freeze record without prices builds a plan that claims no USD figure at all, and gate 4 refuses
+  // it instead of pricing the model by guesswork.
+  const unpriced = providerFreeze(fixture, (record) => { delete record.provider.pricing; }, 'provider-freeze-unpriced.json');
+  const unpricedPlan = plan(fixture, unpriced);
+  assert.equal(unpricedPlan.budget.worstCaseUsd, null);
+  const noPriceOut = join(fixture.dir, 'no-price');
+  const noPrice = cli(runArgs(fixture, {
+    qualification: qualificationRecord(fixture),
+    approval: approvalRecord(fixture, () => {}, unpricedPlan),
+    provider: provider.path,
+    providerFreezePath: unpriced,
+    out: noPriceOut,
+    dryRun: true,
+  }));
+  assert.equal(noPrice.status, 3, noPrice.stdout);
+  assert.match(noPrice.stdout,
+    /refused trusted-provider: provider\.pricing must list explicit input and output prices; a price is never inferred from a model name/);
+  assert.equal(existsSync(provider.logPath), false, 'an unpriced model must never be imported or called');
+});
+
+test('gate 4 needs the frozen provider record and the host-injected module as two separate things', (t) => {
+  const fixture = freeze(t);
+  const freezePath = providerFreeze(fixture);
+  const out = join(fixture.dir, 'no-module');
+  const result = cli(runArgs(fixture, {
+    qualification: qualificationRecord(fixture),
+    approval: approvalRecord(fixture, () => {}, plan(fixture, freezePath)),
+    providerFreezePath: freezePath,
+    out,
+    dryRun: true,
+  }));
+  assert.equal(result.status, 3, result.stdout);
+  assert.match(result.stdout, /refused trusted-provider: no host-injected provider module was supplied/);
+  const written = JSON.parse(readFileSync(join(out, 'dry-run.json'), 'utf8'));
+  assert.equal(written.provider.frozen, true);
+  assert.equal(written.provider.model, 'fake/model-1');
+  assert.deepEqual(written.blockers, ['trusted-provider: no host-injected provider module was supplied']);
 });
 
 test('a frozen provider record is required before the trusted-provider gate can pass', (t) => {
