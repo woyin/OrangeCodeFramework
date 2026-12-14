@@ -1490,8 +1490,12 @@ test('the frozen manifest records the lockfile, the package manager and the decl
 
 test('the dependency provenance of a fresh snapshot holds on the host it was frozen from', async (t) => {
   if (!gitAvailable) return t.skip('git history is not available in this checkout');
-  const installed = await stat(join(REPOSITORY_ROOT, 'packages/core/node_modules')).then((info) => info.isDirectory(), () => false);
-  if (!installed) return t.skip('the host dependency cache is not installed in this checkout');
+  // The assertion needs both the workspace packages and the arm frontend installed; a fresh
+  // CI checkout has the former but not the latter, so the premise must be checked explicitly.
+  const installed = async (path) => stat(join(REPOSITORY_ROOT, path)).then((info) => info.isDirectory(), () => false);
+  if (!(await installed('packages/core/node_modules')) || !(await installed('benchmarks/apps/arm-b/frontend/node_modules'))) {
+    return t.skip('the host dependency cache is not fully installed in this checkout');
+  }
   const scratch = await scratchDirectory(t);
   const frozen = await freezeSnapshot({ outDir: join(scratch, 'snapshot') });
   const unpackedRoot = join(scratch, 'work');
