@@ -303,6 +303,10 @@ M3 核查期间定位并修复的缺陷：
 
 较早的 `.ocf/sol-suite-TgpqUJB1/{forward,reverse}.{log,exit}` 仍记录 `below_threshold`，12,481/13,688（91.18%），两向均退出 1。上述历史失败、首次导航超限和 INP 样本不足继续有效。独立外部评估、隐藏验收和正式 Stage-2 尚未完成，正式导航门禁仍未通过，运行时 campaign 仍为 `not-formal`。本轮按最终日志重放了两种输入顺序，输出分别与原日志逐字一致。命令见 [最终本地复验与重放](../benchmarks/analysis/README.md#最终本地复验与重放)。
 
+## 框架对比实验（TODO 工具）
+
+同题、同验收、同模型（DeepSeek V4.1 Flash low）对比 OrangeCodeFramework 与 Next.js 16 实现在线 TODO 工具：两臂共享验收均 **23/23 pass**；OCF 另有 `ocf verify --full --json` **17/17 pass**。规模与投入：OCF 3,613 行 / 237 轮 / $0.4874，Next.js 1,619 行 / 117 轮 / $0.2473。完整设计、指标、安全核对与局限见 [docs/todo-bench.md](todo-bench.md)，素材位于 `.ocf/todo-bench/`。
+
 ## 运行时对照与覆盖率复测
 
 | 范围 | 命令与结果 | 本地证据 |
