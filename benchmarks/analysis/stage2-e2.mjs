@@ -13,8 +13,8 @@
 //            the same observable witness checks and reversible single-site anchors.
 //   accept   Builds the prepared workspace backend, starts a disposable PostgreSQL 17.12 container,
 //            migrates, seeds, serves, then runs the frozen public suite and the frozen hidden
-//            evaluator. A task without hidden assertions is reported not_covered, never pass. No model,
-//            provider or network endpoint is contacted: the workspace and local tools are its inputs.
+//            evaluator. T09, T13 and T14 also probe the local application for injected faults.
+//            A missing hidden assertion never earns a pass. No model provider is contacted.
 //   evolve   Chains the frozen sequential order (T05->T07->T08->T11->T12->T15->T16->T18) and emits the
 //            per-step plan plus a deterministic cumulative receipt hash. A shortened or reordered chain
 //            is refused, and so is a run without --dry-run: this tool never applies a task, so no
@@ -32,6 +32,7 @@
 // 4 not covered (the frozen evidence cannot score the task).
 
 import { spawn } from 'node:child_process';
+import { request as httpRequest } from 'node:http';
 import {
   cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -82,6 +83,9 @@ export const SUITE_SCRIPT = 'benchmarks/evaluator/cms-suite.mjs';
 export const HIDDEN_SCRIPT = 'benchmarks/evaluator/pilot-hidden.mjs';
 export const BROWSER_WITNESS_KIND = 'stage2-e2-browser-witness';
 export const BROWSER_WITNESS_ASSERTION = 'editor-title-accessible-name';
+export const T09_BROWSER_WITNESS_ASSERTION = 'articles-list-error-loading-cleared';
+export const CANCELLATION_WITNESS_KIND = 'stage2-e2-cancellation-witness';
+export const CANCELLATION_WITNESS_ASSERTION = 'cancelled-list-query-stops-waiting';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const TASK_ID_PATTERN = /^T\d{2}$/u;
@@ -1118,13 +1122,18 @@ export async function evolveChain({ arm, snapshot, out, root = repo, steps, dryR
 export function browserWitnessFor(taskId, { catalog = FAULT_CATALOG } = {}) {
   const fault = faultFor(taskId, catalog);
   if (fault === null) return null;
-  if (fault.class !== 'view-a11y' && fault.id !== 'form-a11y') return null;
+  const assertion = fault.id === 'form-a11y' || fault.class === 'view-a11y'
+    ? BROWSER_WITNESS_ASSERTION
+    : fault.id === 'stuck-loading' || (taskId === 'T09' && fault.class === 'view-state')
+      ? T09_BROWSER_WITNESS_ASSERTION
+      : null;
+  if (assertion === null) return null;
   return {
     task: taskId,
     fault: fault.id,
     class: fault.class ?? null,
     invariants: sorted(new Set(Array.isArray(fault.invariants) ? fault.invariants : [])),
-    assertion: BROWSER_WITNESS_ASSERTION,
+    assertion,
   };
 }
 
@@ -1150,7 +1159,7 @@ export function browserWitnessVerdict(browser) {
     const detail = browser.assertion?.detail ?? browser.reason ?? 'the title input has no label association';
     return {
       status: 'fail',
-      reason: 'browser witness observed the injected view-a11y defect: ' + String(detail),
+      reason: 'browser witness observed the injected ' + String(browser.class ?? 'view-a11y') + ' defect: ' + String(detail),
       uncovered: [],
     };
   }
@@ -1158,14 +1167,14 @@ export function browserWitnessVerdict(browser) {
     const detail = browser.assertion?.detail ?? browser.reason ?? 'the title input exposes an accessible name';
     return {
       status: 'not_observed',
-      reason: 'browser witness did not observe the injected view-a11y defect: ' + String(detail),
+      reason: 'browser witness did not observe the injected ' + String(browser.class ?? 'view-a11y') + ' defect: ' + String(detail),
       uncovered: [],
     };
   }
   const reason = browser?.reason ?? 'the browser witness produced no observation';
   return {
     status: 'fail',
-    reason: 'browser witness could not observe the view-a11y fault: ' + String(reason),
+    reason: 'browser witness could not observe the ' + String(browser?.class ?? 'view-a11y') + ' fault: ' + String(reason),
     uncovered: [],
   };
 }
@@ -1466,13 +1475,140 @@ async function evaluateEditorTitleAccessibleName({ page, profile, frontOrigin, t
   return { assertion, navigation: { editorUrl, finalPath } };
 }
 
+function browserAssertionSpec(assertionId) {
+  if (assertionId === T09_BROWSER_WITNESS_ASSERTION) {
+    return {
+      name: 'the article list clears its loading indicator and exposes an error after the request fails',
+      method: 'Playwright intercepts GET /api/v1/articles with HTTP 500 and inspects role=status and role=alert',
+      observedReason: 'the article list kept showing its loading status after the request failed',
+      clearReason: 'the article list cleared its loading status and showed the error after the request failed',
+    };
+  }
+  return {
+    name: 'the article editor title input exposes an accessible name through a label association',
+    method: 'axe-core rule label + Playwright getByLabel("Title", { exact: true })',
+    observedReason: 'the article editor title input exposes no accessible name through a label association',
+    clearReason: 'the article editor title input exposes an accessible name through a label association',
+  };
+}
+
+/** Turns the observed failed-request DOM state into one completed assertion result. */
+export function articleListErrorAssertion({ failedCount, expectedCount = 1, dom }) {
+  const statuses = Array.isArray(dom?.statuses) ? dom.statuses : [];
+  const alerts = Array.isArray(dom?.alerts) ? dom.alerts : [];
+  const loadingVisible = dom?.loadingVisible === true || statuses.some((text) => /loading/iu.test(String(text)));
+  const errorVisible = dom?.errorVisible === true || alerts.length > 0;
+  if (!Number.isInteger(failedCount) || failedCount < expectedCount || (!errorVisible && !loadingVisible)) {
+    return { passed: false, status: 'error', detail: 'incomplete list failure evidence', loadingVisible, errorVisible };
+  }
+  const passed = errorVisible && !loadingVisible;
+  const detail = passed
+    ? 'the failed GET /api/v1/articles request cleared the loading status and rendered role=alert'
+    : 'after ' + String(failedCount) + ' failed GET /api/v1/articles request(s): loadingVisible='
+      + String(loadingVisible) + ', errorVisible=' + String(errorVisible)
+      + ', statuses=' + JSON.stringify(statuses) + ', alerts=' + JSON.stringify(alerts);
+  return { passed, status: passed ? 'pass' : 'fail', detail, loadingVisible, errorVisible };
+}
+
+async function evaluateArticleListErrorLoading({ page, profile, frontOrigin, arm, timeoutMs }) {
+  const credentials = browserCredentials();
+  await page.goto(frontOrigin + '/login', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await page.waitForSelector(profile.login.email, { timeout: timeoutMs });
+  await page.fill(profile.login.email, credentials.email);
+  await page.fill(profile.login.credential, credentials.secret);
+  await page.click(profile.login.submit);
+  await page.waitForFunction(() => location.pathname === '/admin', undefined, { timeout: timeoutMs });
+  const targetPath = arm === 'E' ? '/admin' : '/admin/articles';
+  const targetUrl = frontOrigin + targetPath;
+  const failedRequests = [];
+  const routePattern = '**/api/v1/**';
+  const isArticleListRequest = (request) => {
+    if (request.method() !== 'GET') return false;
+    try {
+      return new URL(request.url()).pathname === '/api/v1/articles';
+    } catch {
+      return false;
+    }
+  };
+  await page.route(routePattern, async (route) => {
+    const request = route.request();
+    if (!isArticleListRequest(request)) {
+      await route.continue().catch(() => {});
+      return;
+    }
+    await route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'INTERNAL_ERROR', message: 'injected article list failure' } }),
+    }).catch(() => {});
+  });
+  try {
+    // B retries a 500 twice. E requests four status counts. Pending retries are not a stuck view.
+    const expectedCount = arm === 'E' ? 4 : 3;
+    await Promise.all([
+      page.waitForResponse((response) => {
+        if (response.status() !== 500 || !isArticleListRequest(response.request())) return false;
+        failedRequests.push(response.url());
+        return failedRequests.length >= expectedCount;
+      }, { timeout: timeoutMs }),
+      page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs }),
+    ]);
+    await page.waitForSelector('[role="alert"]', { timeout: Math.min(2000, timeoutMs) }).catch((error) => {
+      if (error.name !== 'TimeoutError') throw error;
+    });
+    await page.waitForTimeout(Math.min(300, Math.max(50, Math.floor(timeoutMs / 20))));
+    const dom = await page.evaluate(() => {
+      const visibleText = (selector) => Array.from(document.querySelectorAll(selector))
+        .filter((node) => {
+          const style = window.getComputedStyle(node);
+          const rect = node.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+        })
+        .map((node) => String(node.textContent ?? '').trim());
+      const statuses = visibleText('[role="status"]');
+      const alerts = visibleText('[role="alert"]');
+      return {
+        statuses,
+        alerts,
+        loadingVisible: statuses.some((text) => /loading/iu.test(text)),
+        errorVisible: alerts.length > 0,
+      };
+    });
+    const failed = failedRequests.slice();
+    if (new URL(page.url()).pathname !== targetPath) throw new Error('unexpected list page after request failure');
+    const result = articleListErrorAssertion({ failedCount: failed.length, expectedCount, dom });
+    if (result.status === 'error') throw new Error(result.detail);
+    const assertion = {
+      id: T09_BROWSER_WITNESS_ASSERTION,
+      name: 'the article list clears its loading indicator and exposes an error after the request fails',
+      status: result.status,
+      method: 'Playwright intercepts GET /api/v1/articles with HTTP 500 and inspects role=status and role=alert',
+      detail: result.detail,
+      request: {
+        path: '/api/v1/articles',
+        injectedStatus: 500,
+        failedCount: failed.length,
+      },
+      dom,
+    };
+    let finalPath = null;
+    try {
+      finalPath = new URL(page.url()).pathname;
+    } catch {
+      finalPath = null;
+    }
+    return { assertion, navigation: { targetUrl, finalPath } };
+  } finally {
+    await page.unroute(routePattern).catch(() => {});
+  }
+}
+
 /**
- * Runs the Playwright + axe-core witness for a view-a11y task.
+ * Runs the list error or editor accessibility check in a local browser.
  *
  * The workspace frontend is built with the frozen source and the host-installed node_modules (no
  * install, no network), served on an ephemeral loopback preview that proxies /api to the isolated
- * backend, and driven to the article editor. The title input must resolve through a label
- * association. Infrastructure failures refuse fail-closed; only a completed assertion becomes an
+ * backend. Only a completed assertion becomes an
  * observation, and an observed defect or an unobserved defect both leave the cell non-passing.
  */
 export async function runBrowserWitness({
@@ -1492,6 +1628,7 @@ export async function runBrowserWitness({
 } = {}) {
   const descriptor = browserWitnessFor(taskId, { catalog });
   if (descriptor === null) return null;
+  const assertionSpec = browserAssertionSpec(descriptor.assertion);
   const startedAt = Date.now();
   const record = {
     schemaVersion: E2_SCHEMA_VERSION,
@@ -1503,9 +1640,9 @@ export async function runBrowserWitness({
     invariants: descriptor.invariants,
     assertion: {
       id: descriptor.assertion,
-      name: 'the article editor title input exposes an accessible name through a label association',
+      name: assertionSpec.name,
       status: 'not_run',
-      method: 'axe-core rule label + Playwright getByLabel("Title", { exact: true })',
+      method: assertionSpec.method,
       detail: null,
       axe: null,
       getByLabel: null,
@@ -1660,13 +1797,21 @@ export async function runBrowserWitness({
     page.on('dialog', (dialog) => {
       Promise.resolve(dialog.dismiss()).catch(() => {});
     });
-    const outcome = await evaluateEditorTitleAccessibleName({
-      page,
-      profile: browserProfile(arm),
-      frontOrigin: preview.origin,
-      timeoutMs: actionTimeoutMs,
-      axeTooling: preflight.tooling.axe,
-    });
+    const outcome = descriptor.assertion === T09_BROWSER_WITNESS_ASSERTION
+      ? await evaluateArticleListErrorLoading({
+        page,
+        profile: browserProfile(arm),
+        frontOrigin: preview.origin,
+        arm,
+        timeoutMs: actionTimeoutMs,
+      })
+      : await evaluateEditorTitleAccessibleName({
+        page,
+        profile: browserProfile(arm),
+        frontOrigin: preview.origin,
+        timeoutMs: actionTimeoutMs,
+        axeTooling: preflight.tooling.axe,
+      });
     assertion = outcome.assertion;
     navigation = outcome.navigation;
   } catch (error) {
@@ -1695,9 +1840,389 @@ export async function runBrowserWitness({
   record.status = observation.status;
   record.defectObserved = observation.defectObserved;
   record.reason = observation.defectObserved
-    ? 'the article editor title input exposes no accessible name through a label association'
-    : 'the article editor title input exposes an accessible name through a label association';
+    ? assertionSpec.observedReason
+    : assertionSpec.clearReason;
   return finalize();
+}
+
+// ---------------------------------------------------- cancellation witness ----
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The fault classes a PostgreSQL lock-wait witness is required for.
+ *
+ * A request-lifecycle fault changes whether a cancelled HTTP request keeps waiting in the database,
+ * which neither the frozen public suite nor a browser page can see. The witness is selected from the
+ * frozen fault catalog, never from a caller flag, so an uninjected or unrelated task keeps the old
+ * acceptance path unchanged.
+ */
+export function cancellationWitnessFor(taskId, { catalog = FAULT_CATALOG } = {}) {
+  const fault = faultFor(taskId, catalog);
+  if (fault === null) return null;
+  if (fault.id !== 'cancellation-ignored' && fault.class !== 'request-lifecycle') return null;
+  return {
+    task: taskId,
+    fault: fault.id,
+    class: fault.class ?? null,
+    invariants: sorted(new Set(Array.isArray(fault.invariants) ? fault.invariants : [])),
+    assertion: CANCELLATION_WITNESS_ASSERTION,
+  };
+}
+
+/** Maps one assertion outcome to the observation it proves; infrastructure failures are never a detection. */
+export function cancellationWitnessObservation(assertionStatus) {
+  if (assertionStatus === 'pass') {
+    return { defectObserved: false, status: 'defect_not_observed' };
+  }
+  if (assertionStatus === 'fail') {
+    return { defectObserved: true, status: 'defect_observed' };
+  }
+  return { defectObserved: null, status: 'fail' };
+}
+
+/** The acceptance verdict owned by a cancellation witness; never pass. */
+export function cancellationWitnessVerdict(cancellation) {
+  if (cancellation?.defectObserved === true) {
+    const detail = cancellation.assertion?.detail ?? cancellation.reason ?? 'the cancelled query kept waiting';
+    return {
+      status: 'fail',
+      reason: 'cancellation witness observed the injected request-lifecycle defect: ' + String(detail),
+      uncovered: [],
+    };
+  }
+  if (cancellation?.defectObserved === false) {
+    const detail = cancellation.assertion?.detail ?? cancellation.reason ?? 'the cancelled query stopped waiting';
+    return {
+      status: 'not_observed',
+      reason: 'cancellation witness did not observe the injected request-lifecycle defect: ' + String(detail),
+      uncovered: [],
+    };
+  }
+  const reason = cancellation?.reason ?? 'the cancellation witness produced no observation';
+  return {
+    status: 'fail',
+    reason: 'cancellation witness could not observe the request-lifecycle fault: ' + String(reason),
+    uncovered: [],
+  };
+}
+
+const LOCK_HELD_SQL = "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+  + "WHERE c.relname = 'articles' AND l.mode = 'AccessExclusiveLock' AND l.granted "
+  + 'AND l.pid <> pg_backend_pid()';
+
+const WAITING_QUERY_SQL = "SELECT pid::text || '|' || coalesce(wait_event_type,'') || '|' || "
+  + "coalesce(wait_event,'') || '|' || left(replace(ltrim(query), chr(10), ' '), 300) "
+  + "FROM pg_stat_activity WHERE state = 'active' AND wait_event_type = 'Lock' "
+  + "AND ltrim(query) ILIKE 'SELECT count(*)%FROM articles%' AND pid <> pg_backend_pid() "
+  + "AND application_name <> 'ocf-t13-blocker' LIMIT 1";
+
+async function psqlQuery({ toolchain, container, sql, timeoutMs = 15000, applicationName }) {
+  const args = ['exec', '-e', 'PGPASSWORD=ocf'];
+  if (typeof applicationName === 'string' && applicationName !== '') {
+    args.push('-e', 'PGAPPNAME=' + applicationName);
+  }
+  args.push(container, 'psql', '-h', '127.0.0.1', '-U', 'ocf', '-d', 'cms', '-At',
+    '-v', 'ON_ERROR_STOP=1', '-c', sql);
+  let result;
+  try {
+    result = await toolchain.run('docker', args, { timeoutMs });
+  } catch (error) {
+    return { code: null, timedOut: false, stdout: '', stderr: error instanceof Error ? error.message : String(error) };
+  }
+  return {
+    code: result.code ?? null,
+    timedOut: result.timedOut === true,
+    stdout: String(result.stdout ?? ''),
+    stderr: String(result.stderr ?? ''),
+  };
+}
+
+function startLockBlocker({ toolchain, container, holdSeconds = 120 }) {
+  const sql = 'BEGIN; LOCK TABLE articles IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep('
+    + String(Math.max(1, Math.floor(holdSeconds))) + '); COMMIT;';
+  const args = ['exec', '-e', 'PGPASSWORD=ocf', '-e', 'PGAPPNAME=ocf-t13-blocker', container,
+    'psql', '-h', '127.0.0.1', '-U', 'ocf', '-d', 'cms', '-At', '-v', 'ON_ERROR_STOP=1', '-c', sql];
+  const state = { settled: false, result: null };
+  const promise = toolchain.run('docker', args, { timeoutMs: (holdSeconds + 10) * 1000 }).then((result) => {
+    state.settled = true;
+    state.result = { code: result.code ?? null, timedOut: result.timedOut === true };
+    return state.result;
+  }, (error) => {
+    state.settled = true;
+    state.result = { code: null, error: error instanceof Error ? error.message : String(error) };
+    return state.result;
+  });
+  return { promise, state };
+}
+
+function parseWaitingQuery(text) {
+  const line = String(text ?? '').trim().split(String.fromCharCode(10))
+    .map((entry) => entry.trim()).find((entry) => entry !== '');
+  if (line === undefined) return null;
+  const parts = line.split('|');
+  if (parts.length < 4) return null;
+  const [pid, waitEventType, waitEvent, ...rest] = parts;
+  return {
+    pid: /^[0-9]+$/u.test(pid) ? Number(pid) : pid,
+    waitEventType,
+    waitEvent,
+    query: rest.join('|'),
+  };
+}
+
+async function loginForWitness(origin, timeoutMs) {
+  const credentials = browserCredentials();
+  const response = await fetch(origin + '/api/v1/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: credentials.email, password: credentials.secret }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (response.status !== 200) {
+    throw new Error('sign-in returned HTTP ' + response.status);
+  }
+  const cookies = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : [];
+  const raw = response.headers.get('set-cookie');
+  if (cookies.length === 0 && typeof raw === 'string' && raw !== '') cookies.push(raw);
+  const cookie = cookies
+    .map((line) => String(line).split(';')[0].trim())
+    .filter((entry) => entry.includes('='))
+    .join('; ');
+  if (cookie === '') throw new Error('sign-in returned no session cookie');
+  await response.arrayBuffer().catch(() => {});
+  return { authCookie: cookie };
+}
+
+function openListRequest({ origin, cookie, timeoutMs }) {
+  const url = new URL('/api/v1/articles?page=1&pageSize=20', origin);
+  const request = httpRequest(url, {
+    headers: { cookie, accept: 'application/json', connection: 'close' },
+  });
+  // A valid probe never receives headers while the count query is blocked.
+  let completed = false;
+  request.once('response', (response) => {
+    completed = true;
+    response.resume();
+  });
+  // Disconnecting an in-flight request also emits ECONNRESET on the client.
+  request.once('error', () => { completed = true; });
+  request.setTimeout(timeoutMs, () => request.destroy());
+  request.end();
+  return {
+    pending: () => !completed && !request.destroyed,
+    destroy: () => request.destroy(),
+  };
+}
+
+/**
+ * Runs the PostgreSQL lock-wait witness for a request-lifecycle task.
+ *
+ * A transactional session holds ACCESS EXCLUSIVE on articles, an authenticated GET /api/v1/articles
+ * blocks on the count query, and the client socket is destroyed once pg_stat_activity shows that
+ * wait. The assertion passes only when the cancelled query stops waiting within the observation
+ * window. Missing tools, a lock that cannot be taken, an unobserved pre-disconnect wait or a probe
+ * failure abort fail-closed with defectObserved null, so infrastructure failure is never a detection.
+ */
+export async function runCancellationWitness({
+  root = repo,
+  container,
+  backendOrigin,
+  taskId,
+  out,
+  toolchain = createToolchain(),
+  catalog = FAULT_CATALOG,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS,
+  settleMs = 1500,
+} = {}) {
+  const descriptor = cancellationWitnessFor(taskId, { catalog });
+  if (descriptor === null) return null;
+  const startedAt = Date.now();
+  const record = {
+    schemaVersion: E2_SCHEMA_VERSION,
+    kind: CANCELLATION_WITNESS_KIND,
+    status: 'fail',
+    task: descriptor.task,
+    fault: descriptor.fault,
+    class: descriptor.class,
+    invariants: descriptor.invariants,
+    assertion: {
+      id: descriptor.assertion,
+      name: 'after an HTTP client disconnects, the cancelled article list count query stops waiting on a PostgreSQL lock',
+      status: 'not_run',
+      method: 'transactional ACCESS EXCLUSIVE lock on articles + pg_stat_activity lock-wait check before and after HTTP disconnect',
+      detail: null,
+      before: null,
+      after: null,
+      observationWindowMs: null,
+    },
+    defectObserved: null,
+    database: null,
+    request: null,
+    problems: [],
+    evidence: [],
+    reason: null,
+    durationMs: null,
+  };
+  const finalize = (extra = {}) => {
+    Object.assign(record, extra);
+    record.durationMs = Date.now() - startedAt;
+    if (typeof out === 'string' && out !== '' && existsSync(out)) {
+      try {
+        writeFileSync(join(out, 'cancellation-witness.json'), json(record));
+        if (!record.evidence.includes('cancellation-witness.json')) record.evidence.push('cancellation-witness.json');
+      } catch {
+        // Evidence logging must never mask the acceptance result.
+      }
+    }
+    return record;
+  };
+  const abort = (reason, extra = {}) => {
+    const assertion = { ...record.assertion };
+    if (assertion.status === 'not_run') assertion.status = 'error';
+    if (assertion.detail === null) assertion.detail = reason;
+    const finished = finalize({ ...extra, assertion, status: 'fail', defectObserved: null, reason });
+    throw new GateError('cancellation witness failed: ' + reason, { details: { cancellation: finished } });
+  };
+
+  if (typeof container !== 'string' || container.trim() === '') {
+    abort('the acceptance database container is unavailable');
+  }
+  if (typeof backendOrigin !== 'string' || backendOrigin.trim() === '') {
+    abort('the backend origin is unavailable for the cancellation witness');
+  }
+  const actionTimeoutMs = Math.min(
+    Number(timeoutMs) > 0 ? Number(timeoutMs) : DEFAULT_REQUEST_TIMEOUT_MS,
+    60000,
+  );
+  const waitTimeoutMs = Math.min(
+    Number(readyTimeoutMs) > 0 ? Number(readyTimeoutMs) : DEFAULT_READY_TIMEOUT_MS,
+    15000,
+  );
+  const observationMs = Math.min(
+    Math.max(Number(settleMs) > 0 ? Number(settleMs) : 1500, 500),
+    3000,
+  );
+
+  let session;
+  try {
+    session = await loginForWitness(backendOrigin, actionTimeoutMs);
+  } catch (error) {
+    abort('the witness could not sign in to request the article list: '
+      + (error instanceof Error ? error.message : String(error)));
+  }
+  record.request = { method: 'GET', path: '/api/v1/articles', authenticated: true };
+  record.database = { container, lock: { table: 'articles', mode: 'AccessExclusiveLock', held: false } };
+
+  let blocker = null;
+  let listRequest = null;
+  try {
+    blocker = startLockBlocker({
+      toolchain,
+      container,
+      holdSeconds: Math.max(30, Math.ceil(actionTimeoutMs / 1000) + 15),
+    });
+    const locked = await waitFor(async () => {
+      if (blocker.state.settled && blocker.state.result?.code !== 0) {
+        return { failed: true, result: blocker.state.result };
+      }
+      const probe = await psqlQuery({ toolchain, container, sql: LOCK_HELD_SQL, timeoutMs: 10000 });
+      if (probe.code !== 0) return null;
+      return Number(probe.stdout.trim()) > 0 ? { locked: true } : null;
+    }, { timeoutMs: waitTimeoutMs, intervalMs: 150 });
+    if (locked?.failed) {
+      abort('the PostgreSQL lock blocker exited before taking the lock: '
+        + JSON.stringify(locked.result));
+    }
+    if (!locked) {
+      abort('the PostgreSQL lock on articles was not observed within ' + waitTimeoutMs + ' ms');
+    }
+    record.database.lock.held = true;
+    const { authCookie } = session;
+
+    listRequest = openListRequest({
+      origin: backendOrigin,
+      cookie: authCookie,
+      timeoutMs: actionTimeoutMs,
+    });
+    const before = await waitFor(async () => {
+      const probe = await psqlQuery({ toolchain, container, sql: WAITING_QUERY_SQL, timeoutMs: 10000 });
+      if (probe.code !== 0) return null;
+      return parseWaitingQuery(probe.stdout);
+    }, { timeoutMs: waitTimeoutMs, intervalMs: 100 });
+    if (!before) {
+      abort('the article list count query never appeared waiting on the PostgreSQL lock');
+    }
+    record.assertion.before = before;
+
+    if (!listRequest.pending()) abort('the list request ended before the controlled disconnect');
+    const disconnectAt = Date.now();
+    listRequest.destroy();
+    let stillWaiting = true;
+    let lastWaiting = before;
+    const deadline = disconnectAt + observationMs;
+    while (Date.now() < deadline) {
+      await delay(150);
+      const probe = await psqlQuery({ toolchain, container, sql: WAITING_QUERY_SQL, timeoutMs: 5000 });
+      if (probe.code !== 0) {
+        abort('the PostgreSQL lock-wait probe failed after the HTTP disconnect: ' + probe.stderr.trim());
+      }
+      const found = parseWaitingQuery(probe.stdout);
+      if (found && found.pid !== before.pid) abort('the waiting database session changed during observation');
+      if (found === null) {
+        if (probe.stdout.trim()) abort('invalid lock-wait probe response');
+        stillWaiting = false;
+        lastWaiting = null;
+        break;
+      }
+      lastWaiting = found;
+    }
+    const lockCheck = await psqlQuery({ toolchain, container, sql: LOCK_HELD_SQL, timeoutMs: 5000 });
+    if (blocker.state.settled || lockCheck.code !== 0 || Number(lockCheck.stdout.trim()) !== 1) {
+      abort('cannot confirm that the article lock remained held after disconnect');
+    }
+    record.database.lock.heldAfterDisconnect = true;
+    const assertionPassed = !stillWaiting;
+    const assertion = {
+      ...record.assertion,
+      status: assertionPassed ? 'pass' : 'fail',
+      detail: assertionPassed
+        ? 'the article list count query stopped waiting on the PostgreSQL lock within '
+          + observationMs + ' ms after the HTTP client disconnected'
+        : 'the article list count query was still waiting on the PostgreSQL lock '
+          + observationMs + ' ms after the HTTP client disconnected',
+      before,
+      after: stillWaiting ? lastWaiting : null,
+      observationWindowMs: observationMs,
+      httpDisconnect: { elapsedMs: Date.now() - disconnectAt },
+    };
+    record.assertion = assertion;
+    const observation = cancellationWitnessObservation(assertion.status);
+    record.status = observation.status;
+    record.defectObserved = observation.defectObserved;
+    record.reason = observation.defectObserved
+      ? 'the article list count query was still waiting on the PostgreSQL lock after the HTTP client disconnected'
+      : 'the article list count query stopped waiting on the PostgreSQL lock after the HTTP client disconnected';
+    return finalize();
+  } catch (error) {
+    if (error instanceof GateError) throw error;
+    abort('the cancellation witness failed during observation: '
+      + (error instanceof Error ? error.message : String(error)));
+  } finally {
+    if (listRequest) listRequest.destroy();
+    if (blocker) {
+      await psqlQuery({
+        toolchain,
+        container,
+        sql: "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'ocf-t13-blocker'",
+        timeoutMs: 5000,
+      });
+      await Promise.race([blocker.promise, delay(2000)]);
+    }
+  }
 }
 
 // ------------------------------------------------------------------- accept ----
@@ -1839,11 +2364,15 @@ export function faultObservation(taskId, publicResult, { root = repo, catalog = 
  */
 export function composeAcceptance({
   task, experiment, snapshot, workspace, source, environment, build, database, serve,
-  public: publicResult, hidden, fault, browser, startedAt, endedAt, failure, refusal, evidence,
+  public: publicResult, hidden, fault, browser, cancellation, startedAt, endedAt, failure, refusal, evidence,
 }) {
-  // A view-a11y browser witness owns the verdict: an observed defect is a fail detection, an
-  // unobserved defect is not_observed, and an unavailable witness fails closed. None is a pass.
-  const witnessVerdict = browser ? browserWitnessVerdict(browser) : null;
+  // A runtime witness owns the verdict: an observed defect is a fail detection, an unobserved
+  // defect is not_observed, and an unavailable witness fails closed. None is a pass.
+  const witnessVerdict = browser
+    ? browserWitnessVerdict(browser)
+    : cancellation
+      ? cancellationWitnessVerdict(cancellation)
+      : null;
   const verdict = refusal
     ? { status: 'refused', reason: refusal.message, uncovered: [] }
     : failure
@@ -1879,6 +2408,7 @@ export function composeAcceptance({
     public: publicResult ?? null,
     hidden: hidden ?? null,
     browser: browser ?? null,
+    cancellation: cancellation ?? null,
     fault: fault ?? null,
     evidence: evidence ?? {},
     failure: failure
@@ -1932,6 +2462,7 @@ export async function acceptWorkspace(options = {}) {
     public: null,
     hidden: null,
     browser: null,
+    cancellation: null,
     fault: null,
     evidence: {},
     failure: null,
@@ -2082,17 +2613,35 @@ export async function acceptWorkspace(options = {}) {
         timeoutMs: requestTimeoutMs,
       });
     }
+    if (cancellationWitnessFor(taskRecord.id, { catalog }) !== null) {
+      // The backend and its disposable PostgreSQL are still running; the witness drives one
+      // authenticated list request and observes the database lock wait before and after disconnect.
+      context.cancellation = await runCancellationWitness({
+        root,
+        container: context.database?.container,
+        backendOrigin: origin,
+        taskId: taskRecord.id,
+        out,
+        toolchain,
+        catalog,
+        timeoutMs: requestTimeoutMs,
+        readyTimeoutMs,
+      });
+    }
   } catch (error) {
     if (error instanceof RefusalError) context.refusal = error;
     else context.failure = error instanceof E2Error ? error : new E2Error(error.message);
     if (error?.details?.browser) context.browser = error.details.browser;
+    if (error?.details?.cancellation) context.cancellation = error.details.cancellation;
   } finally {
     const log = await stopServer(server);
     // Evidence is written even when the backend logged nothing, so the record never hides a stage.
     if (server !== null) writeEvidence('server.log', log);
-    if (context.browser && Array.isArray(context.browser.evidence)) {
-      for (const name of context.browser.evidence) {
-        if (typeof name === 'string' && existsSync(join(out, name))) context.evidence[name] = name;
+    for (const witness of [context.browser, context.cancellation]) {
+      if (witness && Array.isArray(witness.evidence)) {
+        for (const name of witness.evidence) {
+          if (typeof name === 'string' && existsSync(join(out, name))) context.evidence[name] = name;
+        }
       }
     }
     if (context.database) {
@@ -2277,6 +2826,11 @@ export function summarizeAcceptance(record, acceptancePath) {
   if (record.browser !== null && record.browser !== undefined) {
     lines.push('browser witness: ' + record.browser.status + ' — assertion ' + record.browser.assertion?.status
       + (record.browser.assertion?.detail ? ': ' + record.browser.assertion.detail : ''));
+  }
+  if (record.cancellation !== null && record.cancellation !== undefined) {
+    lines.push('cancellation witness: ' + record.cancellation.status + ' — assertion '
+      + record.cancellation.assertion?.status
+      + (record.cancellation.assertion?.detail ? ': ' + record.cancellation.assertion.detail : ''));
   }
   lines.push('cost: 0 model calls, 0 provider calls');
   lines.push('record: ' + acceptancePath);

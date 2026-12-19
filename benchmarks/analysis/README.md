@@ -198,7 +198,10 @@ node benchmarks/analysis/frontend-measure.mjs compare \
 - 输出：`e2-prepare.json`、`e2-acceptance.json`、`e2-evolve.json`（恒记 `executed:false`）。
 - 退出码：0 通过；1 验收失败；2 参数错误（含 `--out`/`--workspace` 未落在仓库外）；3 拒绝；4 `not_covered`。
 - 证据：`.ocf/stage2-e2-final-194523/`（`t05-b`/`t05-e`、`accept-t05-*`、`evolve-b`/`evolve-e`、`t06-b`）。该目录在仓库内，是"写入必须落在仓库外"限制生效前留下的历史证据；现行实现用仓库内 `--out` 会以退出 2 拒绝（本轮实测 `prepare --out .ocf/…` 退出 2）。
-- 限制：不调用模型；隐藏断言只在注入任务（T06/T09/T10/T13/T14 等）上成立，T05 无隐藏断言；运行期注入一致性未两臂全跑，属已知缺口。
+- 本地预演不调用模型。`pilot-hidden.mjs` 仅定义 T06、T08、T15 的断言。故障注入任务为 T06、T09、T10、T13、T14。公开检查和额外的运行时观测不能代替独立隐藏验收。
+- T09 在浏览器中让文章列表请求返回 HTTP 500。当前快照的 B 臂请求共 3 次，E 臂查询 4 类状态。收齐响应后检查加载提示和错误提示。T14 在文章编辑器中检查标题输入框的可访问名称。两者记录在 `browser-witness.json`。
+- T13 在临时 PostgreSQL 上锁住 `articles`，确认计数查询正在等锁，再断开 HTTP 客户端。默认观察 1,500 毫秒，复核锁仍被持有，结果写入 `cancellation-witness.json`。
+- 这三项对照均须读取 `defectObserved`。`true` 表示观察到缺陷，`false` 表示本次未观察到，`null` 表示证据不足。注入检出和未注入基线的顶层状态分别为 `fail` 和 `not_observed`，均退出 1。E3 传入空故障目录，跳过上述检查。
 
 ### stage2-e3.mjs（E3 消融）
 

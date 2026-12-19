@@ -1,6 +1,6 @@
 # 开发状态
 
-已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本轮本地复验 `corepack pnpm test:m0` 通过 568/568（退出 0），此前记录为 334/334；浏览器覆盖率回归最近一次记录为 11/11（`.ocf/sol-suite-TgpqUJB1/`，本轮未复跑）；B/E CMS 公开资格检查各 71/71（历史收据见 M4 段）。最终组合报告的变更行覆盖率为 13,066/13,703（95.35%），达到 95% 目标，正序与逆序结果一致。该结果采用 V8 行映射与 Istanbul 报告合并，仅衡量行覆盖率，语句覆盖率不适用。无本地计数点的重导出入口在报告中单列。该 95.35% 对应当时的变更集；此后新增的 D2/D3 工具与两臂前端修复尚未重算变更行覆盖率（独立 browser scope 不产出 Istanbul 报告），发布前必须重测。P1 复核以 DeepSeek V4.1 flash（thinking medium）完成全部 18 次，17 次通过、1 次实现失败，模型回执合计 $2.0206。D2 独立验收工具链已冻结 axe 快照 `benchmarks/snapshots/cms-50628edc7ac3/`（源提交 `50628ed`）：browser scope 两臂均 `pass`，CMS 71/71、浏览器流程 7/7、a11y 28/28（axe-core 4.14.1，serious/critical 0，`partial:true`）；上一快照 `cms-fc22abda2388` full scope 两臂各 116/116、`dependencyProvenance` 为 `verified`。全部 `formal:false`、`independentReview:"not_performed"`，独立评审未进行。D3 Stage-2 计划生成 102 个 cell，4 道门禁中仅 D2 manifest 通过，其余 3 道按设计拒绝；`docs/templates/` 的三份未签署记录模板被 `stage2-records` 与 `stage2-run --dry-run` 拒绝并退出 3。当前阻塞记为 Q1–Q4（见文末「本轮补记」）。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu、macos 和 windows 上通过。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
+已按 v0.3 规范草案推进 M0 至 M7，正式合并验收尚未完成。本轮 `corepack pnpm test:m0` 616/616、`test:browser-coverage` 11/11、`check:contracts` 均退出 0。以 `fb5140d` 为基线，本轮变更行覆盖率 651/683（95.31%）。另对 `deb3e2a..fb5140d` 重测，补采运行期后为 10,944/12,599（86.86%），低于 95% 建议目标。此前 95.35% 仅对应历史变更集。详见下文「运行时对照与覆盖率复测」。P1 复核以 DeepSeek V4.1 flash（thinking medium）完成全部 18 次，17 次通过、1 次实现失败，模型回执合计 $2.0206。D2 独立验收工具链已冻结 axe 快照 `benchmarks/snapshots/cms-50628edc7ac3/`（源提交 `50628ed`）：browser scope 两臂各通过 158/158，含 CMS 71、full 追加 45、浏览器流程 7、生产检查 7、a11y 28（axe-core 4.14.1，serious/critical 0，`partial:true`）；上一快照 `cms-fc22abda2388` full scope 两臂各 116/116、`dependencyProvenance` 为 `verified`。全部 `formal:false`、`independentReview:"not_performed"`，独立评审未进行。D3 Stage-2 计划生成 102 个 cell，4 道门禁中仅 D2 manifest 通过，其余 3 道按设计拒绝；`docs/templates/` 的三份未签署记录模板被 `stage2-records` 与 `stage2-run --dry-run` 拒绝并退出 3。当前阻塞记为 Q1–Q4（见文末「本轮补记」）。正式导航门禁保留首次超限（冷启动 p95 +66.08%），运行时 campaign 为 `not-formal`。正式 Stage-2 实验、独立外部与隐藏验收和发布仍待完成；远端 M0–M3 CI 已在 ubuntu、macos 和 windows 上通过。设计依据见 [ADR 0003](adr/0003-v03-alignment.md)。原始设计导入提交为 `df82880`。开发基线见 [ADR 0001](adr/0001-development-baseline.md)。
 
 ## M0 交付
 
@@ -169,10 +169,10 @@ M3 核查期间定位并修复的缺陷：
 - 新增 `benchmarks/evaluator/freeze.mjs`：从 git 提交冻结 arm-b/arm-e 应用源码、OrangeServe 副本、`packages/orangeview` 与 `packages/core`，逐文件 sha256、确定性排序。当前快照为 `benchmarks/snapshots/cms-8ba4ac76fb32/`（1.2 MB），旧快照 `cms-deb3e2afb373` 保持不动。
 - 新增 `benchmarks/evaluator/independent.mjs`：校验 manifest 与归档哈希；在仓库外临时目录解包（仓库内路径、隐藏夹具可达、哈希不符均失败关闭）；启动 PostgreSQL 17.12，构建后端并执行 71 项 CMS 验收。`--scope full` 追加 CMS workflow、categories、users、audit-db 与前端生产构建；`--task T06|T08|T15` 可选追加隐藏任务。输出 `acceptance.json`，`formal` 恒为 `false`，`independentReview` 恒为 `not_performed`。
 - 实跑：backend scope 下 B 与 E 各 `71/71`（`.ocf/d2-accept-keaJd7k1/`）；full scope 下 B 与 E 均 `status=pass`（`.ocf/d2-freeze2-bc645fd9b08b/arm-{B,E}/acceptance.json`）。
-- 快照新增 `dependencyProvenance`：记录根 `pnpm-lock.yaml` 哈希、`packageManager` 版本与各链接模块的依赖声明；验收时校验宿主 lock 与声明未漂移、所需 `node_modules` 存在，不一致即失败关闭。最新快照 `cms-fc22abda2388` 的 full scope 两臂各 116 项通过，provenance `verified`（`.ocf/d2/cms-fc22abda2388/`）。旧快照保留，缺 provenance 时记 `not_recorded` 而非伪造通过。
-- 新增 `--scope browser`：在隔离实例上构建前端、随机端口预览并代理 API，用 Playwright Chromium 执行登录、仪表盘、文章提交、分类增删改、用户创建停用与审计 7 条流程。最新快照 `cms-d8508ff50c33` 上 B 与 E 均 `status=pass`，各 152 项通过（浏览器 7/7、a11y 22/22 部分检查），证据 `.ocf/d2-a11y-final-xczWkBGd/`。
-- a11y 首次预演在 B/E 均发现“无效提交后焦点未转移”，两臂已补 `focusFirstInvalid` 并在错误区加 `tabindex="-1"`/`role="alert"`；修复后重新冻结并复跑通过。`a11y` 标记 `partial:true`、`axes:"not_installed"`，不代表 CMS-13 通过。
-- browser scope 后续补记：在 `cms-8ba4ac76fb32` 上复跑，两臂均 `status=pass`、汇总 passed 各 123（`.ocf/d2-browser2-iAY4OP4Y/arm-{B,E}/acceptance.json`）；`cms-users` 并发停用竞态的 `unverified` 观测数随运行变化。最新快照 `cms-fc22abda2388` 目前只跑过 full scope，没有 browser scope 收据（逐目录检索全部 `acceptance.json`，源提交 `fc22abda2388` 的两份均为 `scope: "full"`）。旧快照的 123/125 与 123/123 记录均保留。
+- 快照新增 `dependencyProvenance`：记录根 `pnpm-lock.yaml` 哈希、`packageManager` 版本与各链接模块的依赖声明；验收时校验宿主 lock 与声明未漂移、所需 `node_modules` 存在，不一致即失败关闭。历史快照 `cms-fc22abda2388` 的 full scope 两臂各 116 项通过，provenance `verified`（`.ocf/d2/cms-fc22abda2388/`）。旧快照保留，缺 provenance 时记 `not_recorded` 而非伪造通过。
+- 新增 `--scope browser`：在隔离实例上构建前端、随机端口预览并代理 API，用 Playwright Chromium 执行登录、仪表盘、文章提交、分类增删改、用户创建停用与审计 7 条流程。焦点修复快照 `cms-d8508ff50c33` 上 B 与 E 均 `status=pass`，各 152 项通过（浏览器 7/7、a11y 22/22 部分检查），证据 `.ocf/d2-a11y-final-xczWkBGd/`。
+- a11y 首次预演在 B/E 均发现“无效提交后焦点未转移”，两臂已补 `focusFirstInvalid` 并在错误区加 `tabindex="-1"`/`role="alert"`；修复后重新冻结并复跑通过。当时 `a11y` 标记 `partial:true`、`axes:"not_installed"`。后续 `cms-50628edc7ac3` 已启用 axe-core 4.14.1，两臂各通过 28 项自动检查，仍有人工审核项。收据见 `.ocf/d2-axe-5rOwYXuc/arm-{B,E}/acceptance.json`。
+- browser scope 后续补记：在 `cms-8ba4ac76fb32` 上复跑，两臂均 `status=pass`、汇总 passed 各 123（`.ocf/d2-browser2-iAY4OP4Y/arm-{B,E}/acceptance.json`）；`cms-users` 并发停用竞态的 `unverified` 观测数随运行变化。历史快照 `cms-fc22abda2388` 目前只跑过 full scope，没有 browser scope 收据（逐目录检索全部 `acceptance.json`，源提交 `fc22abda2388` 的两份均为 `scope: "full"`）。旧快照的 123/125 与 123/123 记录均保留。
 - 限制：full scope 的前端构建复用宿主已安装的 `node_modules` 与 `packages/*` 依赖，快照冻结的是源码而非依赖；宿主缺依赖时该项失败关闭。这是同作者预演，不能充当正式独立签核。
 
 ### D3 启动：Stage-2 计划与门禁
@@ -182,7 +182,7 @@ M3 核查期间定位并修复的缺陷：
 - 实跑 `--dry-run`：仅 manifest 通过，其余 3 道拒绝并逐条给出修复与复现命令，退出 3，不加载 provider、不产生付费调用。
 - 新增 `scripts/pilot-provider-adapter.mjs`：把实时 token/工具/时限强制做成可注入的 provider 适配器，含输入预检、输出上限、工具调用计数与中止；仅本地假服务测试，尚未接入真实端点，因此 D1 的 token 上限仍只靠提示声明。
 - 新增 `benchmarks/analysis/stage2-e1.mjs`：E1 绿地任务的 prepare/accept 脚手架。prepare 对 T01–T04 生成 fresh workspace 并输出确定性哈希（两次一致）；accept 构建并启动隔离后端、执行公开与隐藏验收，隐藏用例缺失时明确记 `not_covered`，全程拒绝模型调用。实跑 T01：公开 CMS 检查因 starter 不是完整 CMS 而失败，`not_covered` 记录隐藏用例仅覆盖 T06/T08/T15；这是脚手架的真实结果，不是通过。
-- 新增 `benchmarks/analysis/stage2-e2.mjs`：E2 维护任务的 prepare/accept/evolve 脚手架，输出必须落在仓库外。实跑：T05 prepare 两臂一致、T05 accept 公开 CMS-05/06 12/12 通过但无隐藏断言；T06 注入后两臂均观察到缺陷；T09/T13 注入成功但缺陷在冻结公开套件中不可观察（`not_covered`）；T10 两臂均观察到 `CMS-04.06/07` 与 `CMS-14.08` 失败；T14 锚点因焦点修复漂移后已重新对齐，并新增浏览器见证：注入后两臂均可观察到标签关联缺失、未注入基线通过；隐藏评测仍无 T14 断言，故 hidden 记 `not_covered`，观察结论由 browser witness 提供。证据 `.ocf/e2e3-final-db421dc9/`、`.ocf/e2-runtime-final-b8dc78f0/`、`.ocf/e2-t14-6eUuvtqo/`。
+- 新增 `benchmarks/analysis/stage2-e2.mjs`：E2 维护任务的 prepare/accept/evolve 脚手架，输出必须落在仓库外。实跑：T05 prepare 两臂一致、T05 accept 公开 CMS-05/06 12/12 通过但无隐藏断言；T06 注入后两臂均观察到缺陷；T09/T13 初次仅跑公开套件时为 `not_covered`，后续浏览器和数据库对照均检出注入缺陷；T10 两臂均观察到 `CMS-04.06/07` 与 `CMS-14.08` 失败；T14 锚点因焦点修复漂移后已重新对齐，并新增浏览器见证：注入后两臂均可观察到标签关联缺失、未注入基线通过；隐藏评测仍无 T14 断言，故 hidden 记 `not_covered`，观察结论由 browser witness 提供。证据 `.ocf/e2e3-final-db421dc9/`、`.ocf/e2-runtime-final-b8dc78f0/`、`.ocf/e2-t14-6eUuvtqo/`。
 - 新增回归测试：每个 fault 锚点在当前两臂源码中必须恰好匹配一次，防止再次静默失效。
 - 新增 `benchmarks/evaluator/independent.mjs verify`：不启动数据库即可校验 manifest 自哈希、归档 sha256/bytes、路径逃逸与依赖来源。实跑：`cms-fc22abda2388` 与旧快照均 `status=pass`；旧快照 provenance 记 `not_recorded`。
 - 新增 `benchmarks/analysis/pilot-report.mjs`：把 18 次 Pilot 记录汇总为确定性 `report.json` 与 `report.md`（按 arm/task 的通过率、费用、token 与墙钟分位、失败清单）。实跑：18 次 17 通过、$2.020565，token p50 4,525,884 / p95 7,670,622，18 次均超声明 token 上限；缓存输入 token 在证据中缺失，报告写 `null`，不用 0 代替。报告只作描述性统计。
@@ -302,6 +302,17 @@ M3 核查期间定位并修复的缺陷：
 | 实际路径采集 | `.ocf/sol-v8-live-m4jAyIsC/` 的 B/E CMS、导航、前端比较、构建覆盖率和示例覆盖率收据均退出 0。前端两项本地比较为初始 JS gzip +2.46%、脚本化导航冷态 p95 从 328 ms 降至 238 ms（−27.44%）。 |
 
 较早的 `.ocf/sol-suite-TgpqUJB1/{forward,reverse}.{log,exit}` 仍记录 `below_threshold`，12,481/13,688（91.18%），两向均退出 1。上述历史失败、首次导航超限和 INP 样本不足继续有效。独立外部评估、隐藏验收和正式 Stage-2 尚未完成，正式导航门禁仍未通过，运行时 campaign 仍为 `not-formal`。本轮按最终日志重放了两种输入顺序，输出分别与原日志逐字一致。命令见 [最终本地复验与重放](../benchmarks/analysis/README.md#最终本地复验与重放)。
+
+## 运行时对照与覆盖率复测
+
+| 范围 | 命令与结果 | 本地证据 |
+|---|---|---|
+| 当前改动 | `corepack pnpm test:m0` 616/616，`corepack pnpm test:browser-coverage` 11/11，`corepack pnpm check:contracts` 通过，退出码均为 0 | `.ocf/current-final-ql2wOLhz/` 的 `m0-final.log`、`test:browser-coverage.log`、`check:contracts.log` 及同名 `.exit` |
+| E2 对照 | `node benchmarks/analysis/stage2-e2.mjs prepare --task <任务> --arm <B或E> --snapshot benchmarks/snapshots/cms-50628edc7ac3/manifest.json --out <仓库外目录>` 退出 0，基线使用 T05。`accept --workspace <解包应用目录> --task <T09、T13或T14> --out <仓库外新目录>` 共 12 次，均退出 1。六次注入均 `fail` 且检出，六次基线均 `not_observed` 且无误报 | `.ocf/current-final-ql2wOLhz/{baseline,injected}-T*-{B,E}.json`，T09/T13 复用 `.ocf/e2-t09-t13-final/` 对应工作区 |
+| 以 `fb5140d` 为基线的本轮变更 | 在上述执行与 M0 测试上设置 `NODE_V8_COVERAGE=$PWD/$e/v8`，`e=.ocf/current-final-ql2wOLhz`。`node scripts/node-coverage.mjs convert --packages m0 --out "$e"` 和 `node scripts/changed-coverage.mjs --report "$e/coverage-final.json"` 均退出 0，651/683（95.31%） | `$e/changed.log`、`$e/changed.exit`、`$e/coverage-final.json` |
+| `deb3e2a..fb5140d` | 隔离检出 `fb5140d`。`node scripts/changed-coverage.mjs --root .ocf/wt-fb5140d --base deb3e2a --head fb5140d --verify-directions --report <报告文件> … --json`，每份报告使用一个 `--report`。基础采集 9,026/12,599，补采两臂 browser scope、管理台及 E1/E2/E3 后为 10,944/12,599。均退出 1，21 个文件全部计入，正逆序 JSON 一致 | `.ocf/changed-cov-fb5140d-78d51dc/`、`.ocf/opt-next/runtimecov-evidence/final-{forward,reverse}.json`，命令见 `.ocf/opt-next/runtimecov.md` |
+
+T09 等待 B 的 3 次或 E 的 4 次 HTTP 500 响应，再核对加载与错误提示。T13 在断连前确认请求仍未结束，断连后复核 PostgreSQL 阻塞锁仍存在。缺少观测条件时 `defectObserved` 保持 `null`。这些对照不计作独立隐藏验收。快照 `cms-50628edc7ac3` 的 browser scope 补采为 B 158/158、E 160/160，full 子集分别为 45 和 47，历史收据另列。覆盖率均按行计算，不能推导语句或分支覆盖率。
 
 ## 本轮补记（Stage-2 未签署记录模板与 Q1–Q4 阻塞）
 

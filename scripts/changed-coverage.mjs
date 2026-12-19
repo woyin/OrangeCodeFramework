@@ -13,7 +13,8 @@ const { parse: parseVue, NodeTypes } = createRequire(requireView.resolve('vue/pa
 const CODE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue']);
 
 export function parseArgs(argv) {
-  const opts = { root: process.cwd(), min: 95, reports: [], json: false, includeTests: false, changedOnlyExtensions: [...CODE_EXTS] };
+  const opts = { root: process.cwd(), min: 95, reports: [], json: false, includeTests: false, base: null, head: null, verifyDirections: false,
+    changedOnlyExtensions: [...CODE_EXTS] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--root') opts.root = resolve(argv[++i]);
@@ -21,26 +22,53 @@ export function parseArgs(argv) {
     else if (arg === '--report') opts.reports.push(resolve(argv[++i]));
     else if (arg === '--json') opts.json = true;
     else if (arg === '--include-tests') opts.includeTests = true;
+    else if (arg === '--base' || arg === '--head') {
+      const revision = argv[++i];
+      if (!revision?.trim() || revision.startsWith('-')) throw new Error(arg + ' requires a revision');
+      opts[arg.slice(2)] = revision;
+    }
+    else if (arg === '--verify-directions') opts.verifyDirections = true;
     else if (arg === '--help' || arg === '-h') opts.help = true;
     else throw new Error('unknown argument: ' + arg);
   }
+  if (opts.head !== null && opts.base === null) throw new Error('--head requires --base');
+  if (opts.verifyDirections && opts.base === null) throw new Error('--verify-directions requires --base');
   return opts;
 }
 
 // Returns Map<relativePath, Set<addedLine>> from a unified diff (-U0 preferred).
 export function parseUnifiedDiff(diffText) {
-  const changed = new Map();
+  return parseUnifiedDiffSides(diffText).added;
+}
+
+// Both sides of a unified diff, keyed by repository path. Removed lines keep their
+// old-side number so a forward diff and its reverse can be compared line for line
+// instead of by count. A `+++ /dev/null` header still belongs to its `diff --git`
+// section, otherwise a deletion would silently lose every removed line.
+export function parseUnifiedDiffSides(diffText) {
+  const added = new Map();
+  const removed = new Map();
+  const ensure = (file) => {
+    if (!added.has(file)) { added.set(file, new Set()); removed.set(file, new Set()); }
+  };
   let current = null;
+  let previous = null;
   let oldRemaining = 0;
   let newRemaining = 0;
+  let oldLine = 0;
   let newLine = 0;
   for (const line of diffText.split('\n')) {
     if (oldRemaining || newRemaining) {
       const marker = line[0];
       if (marker === '\\') continue;
-      if (marker === '-') { oldRemaining -= 1; continue; }
+      if (marker === '-') {
+        if (previous) removed.get(previous).add(oldLine);
+        oldRemaining -= 1;
+        oldLine += 1;
+        continue;
+      }
       if (marker === '+') {
-        if (current) changed.get(current).add(newLine);
+        if (current) added.get(current).add(newLine);
         newRemaining -= 1;
         newLine += 1;
         continue;
@@ -48,26 +76,38 @@ export function parseUnifiedDiff(diffText) {
       if (marker === ' ') {
         oldRemaining -= 1;
         newRemaining -= 1;
+        oldLine += 1;
         newLine += 1;
         continue;
       }
     }
     oldRemaining = 0;
     newRemaining = 0;
-    if (line.startsWith('diff --git ')) current = null;
+    if (line.startsWith('diff --git ')) {
+      previous = null;
+      current = null;
+      continue;
+    }
+    if (line.startsWith('--- ')) {
+      const raw = line.slice(4).replace(/\t$/, '');
+      previous = raw === '/dev/null' ? null : raw.replace(/^a\//, '');
+      if (previous) ensure(previous);
+      continue;
+    }
     if (line.startsWith('+++ ')) {
       const raw = line.slice(4).replace(/\t$/, '');
       current = raw === '/dev/null' ? null : raw.replace(/^b\//, '');
-      if (current && !changed.has(current)) changed.set(current, new Set());
+      if (current) ensure(current);
       continue;
     }
-    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (!hunk) continue;
-    oldRemaining = Number(hunk[1] ?? 1);
-    newRemaining = Number(hunk[3] ?? 1);
-    newLine = Number(hunk[2]);
+    oldLine = Number(hunk[1]);
+    oldRemaining = Number(hunk[2] ?? 1);
+    newLine = Number(hunk[3]);
+    newRemaining = Number(hunk[4] ?? 1);
   }
-  return changed;
+  return { added, removed };
 }
 
 function git(root, args, input) {
@@ -102,9 +142,104 @@ export function collectChangedLines(root, exts = CODE_EXTS, includeTests = false
     changed.set(file, new Set(lines.map((_, i) => i + 1)));
   }
   for (const file of [...changed.keys()]) {
-    if (!exts.has(extname(file)) || (!includeTests && !isCoverageTarget(file))) changed.delete(file);
+    if (!changed.get(file).size || !exts.has(extname(file)) || (!includeTests && !isCoverageTarget(file))) changed.delete(file);
   }
   return changed;
+}
+
+function commitOf(root, revision, label) {
+  try {
+    return git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', revision + '^{commit}']).trim();
+  } catch (error) {
+    if (error.status === 1) throw new Error('unknown ' + label + ' revision: ' + revision);
+    throw error;
+  }
+}
+
+// A measured range is committed history: revisions resolve to SHAs once, so a moving
+// ref cannot change meaning mid-run, and the head commit time stamps source freshness.
+export function resolveRange(root, { base, head = 'HEAD' } = {}) {
+  if (!base) throw new Error('resolveRange requires a base revision');
+  const baseSha = commitOf(root, base, 'base');
+  const headSha = commitOf(root, head, 'head');
+  if (baseSha === headSha) throw new Error('empty revision range: ' + base + '..' + head);
+  const headTimeMs = Number(git(root, ['log', '-1', '--format=%ct', headSha]).trim()) * 1000;
+  return { base: baseSha, head: headSha, headTimeMs };
+}
+
+// Added lines between two commits. Untracked and working-tree-only edits never enter a
+// range measurement, so a concurrent change cannot inflate or shrink the denominator.
+export function collectRangeChangedLines(root, { base, head, exts = CODE_EXTS, includeTests = false } = {}) {
+  const range = resolveRange(root, { base, head });
+  const diff = git(root, ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', range.base, range.head, '--']);
+  const changed = parseUnifiedDiff(diff);
+  for (const file of [...changed.keys()]) {
+    if (!changed.get(file).size || !exts.has(extname(file)) || (!includeTests && !isCoverageTarget(file))) changed.delete(file);
+  }
+  return { changed, range };
+}
+
+// Fail closed when a measured file no longer matches the measured commit: mixing one
+// commit's line numbers with another commit's source would silently mis-map every hit.
+export function assertCommittedSources(root, headSha, files) {
+  const mismatched = [];
+  for (const file of files) {
+    const committed = git(root, ['show', headSha + ':' + file]);
+    const path = resolve(root, file);
+    if (!existsSync(path) || readFileSync(path, 'utf8') !== committed) mismatched.push(file);
+  }
+  if (mismatched.length) {
+    throw new Error('working tree differs from ' + headSha + ' for measured files; refusing to mix committed and uncommitted sources: '
+      + mismatched.join(', '));
+  }
+}
+
+// Committed bytes plus the HEAD commit timestamp as the report-freshness baseline.
+export function committedSource(root, range) {
+  return {
+    read: (file) => git(root, ['show', range.head + ':' + file]),
+    mtimeMs: () => range.headTimeMs,
+  };
+}
+
+function sameLines(left, right) {
+  if (left.size !== right.size) return false;
+  for (const line of left) if (!right.has(line)) return false;
+  return true;
+}
+
+// A forward diff and its reverse describe one change from opposite sides. Comparing the
+// line sets (not counts) catches a parser that drops a hunk in either direction.
+export function compareDiffDirections(forward, reverse) {
+  const files = [...new Set([...forward.added.keys(), ...forward.removed.keys(), ...reverse.added.keys(), ...reverse.removed.keys()])].sort();
+  const mismatches = [];
+  let addedLines = 0;
+  let removedLines = 0;
+  for (const file of files) {
+    const forwardAdded = forward.added.get(file) ?? new Set();
+    const forwardRemoved = forward.removed.get(file) ?? new Set();
+    const reverseAdded = reverse.added.get(file) ?? new Set();
+    const reverseRemoved = reverse.removed.get(file) ?? new Set();
+    addedLines += forwardAdded.size;
+    removedLines += forwardRemoved.size;
+    if (!sameLines(forwardAdded, reverseRemoved) || !sameLines(forwardRemoved, reverseAdded)) {
+      mismatches.push({
+        file,
+        forwardAdded: [...forwardAdded].sort((a, b) => a - b),
+        reverseRemoved: [...reverseRemoved].sort((a, b) => a - b),
+        forwardRemoved: [...forwardRemoved].sort((a, b) => a - b),
+        reverseAdded: [...reverseAdded].sort((a, b) => a - b),
+      });
+    }
+  }
+  return { files: files.length, addedLines, removedLines, symmetric: mismatches.length === 0, mismatches };
+}
+
+export function verifyDiffDirections(root, { base, head }) {
+  const range = resolveRange(root, { base, head });
+  const forward = parseUnifiedDiffSides(git(root, ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', range.base, range.head, '--']));
+  const reverse = parseUnifiedDiffSides(git(root, ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', range.head, range.base, '--']));
+  return { base: range.base, head: range.head, ...compareDiffDirections(forward, reverse) };
 }
 
 function normalize(path, root) {
@@ -247,7 +382,7 @@ function inspectSource(file, text) {
 // range. Broad V8 ranges may still include syntax with no independent execution.
 // Unmapped source lines are reported separately because an absent mapping does
 // not prove either execution or a zero hit. Explicit zero hits stay measured.
-export function computeChangedCoverage({ root, changed, coverage, min = 95 }) {
+export function computeChangedCoverage({ root, changed, coverage, min = 95, sourceProvider = null }) {
   const files = [];
   const typeOnly = [];
   const triviaOnly = [];
@@ -261,9 +396,10 @@ export function computeChangedCoverage({ root, changed, coverage, min = 95 }) {
     let sourceMtime;
     let explicitReExports = false;
     let eligible = [...lines].sort((a, b) => a - b);
-    if (existsSync(sourceFile)) {
-      sourceMtime = statSync(sourceFile).mtimeMs;
-      const source = inspectSource(file, readFileSync(sourceFile, 'utf8'));
+    const text = sourceProvider ? sourceProvider.read(file) : existsSync(sourceFile) ? readFileSync(sourceFile, 'utf8') : null;
+    if (text !== null) {
+      sourceMtime = sourceProvider ? sourceProvider.mtimeMs(file) : statSync(sourceFile).mtimeMs;
+      const source = inspectSource(file, text);
       if (source.typeOnly) { typeOnly.push({ file, changedLines: lines.size }); continue; }
       explicitReExports = source.explicitReExports;
       eligible = eligible.filter(source.hasContent);
@@ -345,6 +481,11 @@ function renderText(result) {
   const lines = [];
   lines.push('changed-line coverage (non-trivia lines mapped by fresh reports)');
   lines.push('status: ' + result.status + '  threshold: ' + result.min + '%');
+  if (result.range) lines.push('range: ' + result.range.base + '..' + result.range.head + ' (committed sources only)');
+  if (result.directionVerification) {
+    const d = result.directionVerification;
+    lines.push('diff directions: ' + (d.symmetric ? 'symmetric' : 'MISMATCH') + ' across ' + d.files + ' files (+' + d.addedLines + '/-' + d.removedLines + ')');
+  }
   const m = result.measured;
   lines.push('measured: ' + m.coveredLines + '/' + m.measurableLines + ' lines' + (m.ratioPct === null ? '' : ' = ' + m.ratioPct + '%'));
   lines.push('reports: ' + (result.reports.map((r) => r.path + ' (' + r.status + ')').join(', ') || 'none'));
@@ -372,20 +513,35 @@ function renderText(result) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
-  if (opts.help) { console.log('usage: node scripts/changed-coverage.mjs [--root DIR] [--report FILE]... [--min 95] [--json]'); return 0; }
-  const changed = collectChangedLines(opts.root, new Set(opts.changedOnlyExtensions), opts.includeTests);
+  if (opts.help) {
+    console.log('usage: node scripts/changed-coverage.mjs [--root DIR] [--report FILE]... [--min 95] [--json]');
+    console.log('       node scripts/changed-coverage.mjs --base REV [--head REV] [--verify-directions] [--report FILE]... [--json]');
+    console.log('       --base/--head measure committed history only; --verify-directions cross-checks the diff both ways.');
+    return 0;
+  }
+  const exts = new Set(opts.changedOnlyExtensions);
+  const collected = opts.base
+    ? collectRangeChangedLines(opts.root, { base: opts.base, head: opts.head ?? 'HEAD', exts, includeTests: opts.includeTests })
+    : { changed: collectChangedLines(opts.root, exts, opts.includeTests), range: null };
+  const changed = collected.changed;
+  if (collected.range) assertCommittedSources(opts.root, collected.range.head, [...changed.keys()]);
   const reportPaths = opts.reports.length ? opts.reports : discoverReports(opts.root);
   const coverage = loadCoverage(reportPaths, opts.root);
-  const result = computeChangedCoverage({ root: opts.root, changed, coverage, min: opts.min });
-  const output = { ...result, changedFiles: changed.size, commands: requiredCommands(result.unmeasured) };
+  const result = computeChangedCoverage({ root: opts.root, changed, coverage, min: opts.min,
+    sourceProvider: collected.range ? committedSource(opts.root, collected.range) : null });
+  const directionVerification = opts.verifyDirections
+    ? verifyDiffDirections(opts.root, { base: collected.range.base, head: collected.range.head })
+    : undefined;
+  const output = { ...result, range: collected.range, directionVerification, changedFiles: changed.size, commands: requiredCommands(result.unmeasured) };
   if (opts.json) console.log(JSON.stringify(output, null, 2));
   else {
-    console.log(renderText(result));
+    console.log(renderText(output));
     if (output.commands.length) {
       console.log('needed commands (not run here to avoid a full coverage re-run):');
       for (const c of output.commands) console.log('  ' + c.command + '  # ' + c.note + ', ' + c.files + ' file(s)');
     }
   }
+  if (directionVerification && !directionVerification.symmetric) return 2;
   return result.status === 'pass' ? 0 : result.status === 'below_threshold' ? 1 : 2;
 }
 

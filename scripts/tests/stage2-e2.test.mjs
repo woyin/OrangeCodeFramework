@@ -14,6 +14,8 @@ import {
   ACCEPTANCE_FILE,
   BROWSER_WITNESS_ASSERTION,
   BROWSER_WITNESS_KIND,
+  CANCELLATION_WITNESS_ASSERTION,
+  CANCELLATION_WITNESS_KIND,
   EVOLVE_FILE,
   EXIT,
   FAULT_CATALOG,
@@ -21,14 +23,19 @@ import {
   GateError,
   PREPARE_FILE,
   RefusalError,
+  T09_BROWSER_WITNESS_ASSERTION,
   UsageError,
   acceptWorkspace,
   assertEquivalentInjections,
+  articleListErrorAssertion,
   assertOutsideRepository,
   browserWitnessFor,
   browserWitnessObservation,
   browserWitnessPreflight,
   browserWitnessVerdict,
+  cancellationWitnessFor,
+  cancellationWitnessObservation,
+  cancellationWitnessVerdict,
   composeAcceptance,
   evolveChain,
   exitCodeFor,
@@ -43,6 +50,7 @@ import {
   resolveArm,
   resolveE2Task,
   runBrowserWitness,
+  runCancellationWitness,
   suiteCheckIds,
   validateFaultCatalog,
 } from '../../benchmarks/analysis/stage2-e2.mjs';
@@ -484,14 +492,20 @@ test('acceptance records the fault observation without turning it into a verdict
   assert.equal(faultObservation('T05', { results: [] }), null);
 });
 
-test('the browser witness selects only view-a11y faults and never reports pass', () => {
+test('the browser witness selects view faults and never reports pass', () => {
   const selected = browserWitnessFor('T14');
   assert.equal(selected.task, 'T14');
   assert.equal(selected.fault, 'form-a11y');
   assert.equal(selected.class, 'view-a11y');
   assert.equal(selected.assertion, BROWSER_WITNESS_ASSERTION);
   assert.deepEqual(selected.invariants, ['editor-field-label-association']);
-  for (const taskId of ['T05', 'T06', 'T09', 'T10', 'T13']) {
+  const stuck = browserWitnessFor('T09');
+  assert.equal(stuck.task, 'T09');
+  assert.equal(stuck.fault, 'stuck-loading');
+  assert.equal(stuck.class, 'view-state');
+  assert.equal(stuck.assertion, T09_BROWSER_WITNESS_ASSERTION);
+  assert.deepEqual(stuck.invariants, ['list-error-recovery']);
+  for (const taskId of ['T05', 'T06', 'T10', 'T13']) {
     assert.equal(browserWitnessFor(taskId), null, taskId + ' must not select the browser witness');
   }
 
@@ -502,6 +516,29 @@ test('the browser witness selects only view-a11y faults and never reports pass',
   assert.equal(browserWitnessFor('T14', { catalog: formIdOnly }).class, 'view-state');
   const neither = { ...FAULT_CATALOG, T14: { ...formFault, id: 'other', class: 'view-state' } };
   assert.equal(browserWitnessFor('T14', { catalog: neither }), null);
+
+  const failedRequestDom = {
+    statuses: ['Loading articles\u2026'], alerts: [], loadingVisible: true, errorVisible: false,
+  };
+  const clearedDom = {
+    statuses: [], alerts: ['Article counts could not load.'], loadingVisible: false, errorVisible: true,
+  };
+  const stuckAssertion = articleListErrorAssertion({ failedCount: 1, dom: failedRequestDom });
+  assert.equal(stuckAssertion.status, 'fail');
+  assert.equal(stuckAssertion.loadingVisible, true);
+  const clearedAssertion = articleListErrorAssertion({ failedCount: 1, dom: clearedDom });
+  assert.equal(clearedAssertion.status, 'pass');
+  assert.equal(clearedAssertion.errorVisible, true);
+  for (const input of [
+    { failedCount: 0, dom: clearedDom },
+    { failedCount: 1, dom: {} },
+    { failedCount: 1, expectedCount: 3, dom: failedRequestDom },
+  ]) {
+    const result = articleListErrorAssertion(input);
+    assert.equal(result.status, 'error');
+    assert.equal(browserWitnessObservation(result.status).defectObserved, null);
+  }
+  assert.equal(articleListErrorAssertion({ failedCount: 3, expectedCount: 3, dom: failedRequestDom }).status, 'fail');
 
   assert.deepEqual(browserWitnessObservation('fail'), { defectObserved: true, status: 'defect_observed' });
   assert.deepEqual(browserWitnessObservation('pass'), { defectObserved: false, status: 'defect_not_observed' });
@@ -625,6 +662,22 @@ test('the browser witness fails closed when playwright, axe or host dependencies
   );
   assert.equal(existsSync(join(out, 'browser-witness.json')), true);
 
+  const t09Out = scratchDir('witness-t09-out');
+  await assert.rejects(
+    () => runBrowserWitness({
+      root: repoRoot, workspaceDir: workspace, backendOrigin: 'http://127.0.0.1:1', taskId: 'T09',
+      out: t09Out, hostNodeModules: hostModules, probeBrowser: missingPlaywright, probeAxe: availableAxe,
+    }),
+    (error) => error instanceof GateError
+      && error.exitCode === EXIT.gate
+      && error.details.browser.kind === BROWSER_WITNESS_KIND
+      && error.details.browser.assertion.id === T09_BROWSER_WITNESS_ASSERTION
+      && error.details.browser.status === 'fail'
+      && error.details.browser.defectObserved === null
+      && !/not_covered/u.test(error.message),
+  );
+  assert.equal(existsSync(join(t09Out, 'browser-witness.json')), true);
+
   const failureTask = { id: 'T14' };
   const accepting = composeAcceptance({
     task: failureTask,
@@ -645,6 +698,100 @@ test('the browser witness fails closed when playwright, axe or host dependencies
     hostNodeModules: hostModules,
     probeBrowser: async () => { throw new Error('the browser probe must not run for a non-a11y task'); },
     probeAxe: async () => { throw new Error('the axe probe must not run for a non-a11y task'); },
+  });
+  assert.equal(notApplicable, null);
+});
+
+test('the cancellation witness selects request-lifecycle faults and fails closed on infrastructure', async () => {
+  const selected = cancellationWitnessFor('T13');
+  assert.equal(selected.task, 'T13');
+  assert.equal(selected.fault, 'cancellation-ignored');
+  assert.equal(selected.class, 'request-lifecycle');
+  assert.equal(selected.assertion, CANCELLATION_WITNESS_ASSERTION);
+  assert.deepEqual(selected.invariants, ['request-cancellation-propagation']);
+  for (const taskId of ['T05', 'T06', 'T09', 'T10', 'T14']) {
+    assert.equal(cancellationWitnessFor(taskId), null, taskId + ' must not select the cancellation witness');
+  }
+  const idOnly = { ...FAULT_CATALOG, T13: { ...FAULT_CATALOG.T13, class: 'view-state' } };
+  assert.equal(cancellationWitnessFor('T13', { catalog: idOnly }).fault, 'cancellation-ignored');
+  const classOnly = { ...FAULT_CATALOG, T13: { ...FAULT_CATALOG.T13, id: 'other' } };
+  assert.equal(cancellationWitnessFor('T13', { catalog: classOnly }).class, 'request-lifecycle');
+  const neither = { ...FAULT_CATALOG, T13: { ...FAULT_CATALOG.T13, id: 'other', class: 'view-state' } };
+  assert.equal(cancellationWitnessFor('T13', { catalog: neither }), null);
+
+  assert.deepEqual(cancellationWitnessObservation('fail'), { defectObserved: true, status: 'defect_observed' });
+  assert.deepEqual(cancellationWitnessObservation('pass'), { defectObserved: false, status: 'defect_not_observed' });
+  assert.deepEqual(cancellationWitnessObservation('error'), { defectObserved: null, status: 'fail' });
+
+  const task = { id: 'T13' };
+  const publicResult = {
+    status: 'pass', groups: ['CMS-06'], uncoveredGroups: ['CMS-15'],
+    counts: { checks: 6, passed: 6, failed: 0 }, results: [],
+  };
+  const hidden = {
+    covered: false, status: 'not_covered', task: 'T13',
+    reason: 'pilot-hidden.mjs defines no hidden assertions for T13', counts: null, results: [],
+  };
+  const observed = composeAcceptance({
+    task, public: publicResult, hidden,
+    cancellation: {
+      kind: CANCELLATION_WITNESS_KIND, status: 'defect_observed', defectObserved: true,
+      assertion: { id: CANCELLATION_WITNESS_ASSERTION, status: 'fail', detail: 'the query was still waiting' },
+    },
+  });
+  assert.equal(observed.status, 'fail');
+  assert.equal(observed.cancellation.defectObserved, true);
+  assert.ok(observed.reason.includes('observed the injected request-lifecycle defect'));
+  assert.notEqual(observed.status, 'not_covered');
+  const notObserved = composeAcceptance({
+    task, public: publicResult, hidden,
+    cancellation: {
+      kind: CANCELLATION_WITNESS_KIND, status: 'defect_not_observed', defectObserved: false,
+      assertion: { id: CANCELLATION_WITNESS_ASSERTION, status: 'pass', detail: 'the query stopped waiting' },
+    },
+  });
+  assert.equal(notObserved.status, 'not_observed');
+  assert.equal(exitCodeFor('not_observed'), EXIT.gate);
+  const unavailable = composeAcceptance({
+    task, public: publicResult, hidden,
+    cancellation: { kind: CANCELLATION_WITNESS_KIND, status: 'fail', defectObserved: null, reason: 'container unavailable' },
+  });
+  assert.equal(unavailable.status, 'fail');
+  assert.notEqual(unavailable.status, 'not_covered');
+  assert.equal(cancellationWitnessVerdict(unavailable.cancellation).status, 'fail');
+
+  const out = scratchDir('cancel-out');
+  await assert.rejects(
+    () => runCancellationWitness({
+      root: repoRoot, container: '', backendOrigin: 'http://127.0.0.1:1', taskId: 'T13', out,
+      toolchain: fakeToolchain(),
+    }),
+    (error) => error instanceof GateError
+      && error.exitCode === EXIT.gate
+      && error.details.cancellation.kind === CANCELLATION_WITNESS_KIND
+      && error.details.cancellation.status === 'fail'
+      && error.details.cancellation.defectObserved === null
+      && /container is unavailable/u.test(error.message)
+      && !/not_covered/u.test(error.message),
+  );
+  assert.equal(existsSync(join(out, 'cancellation-witness.json')), true);
+
+  const unreachableOut = scratchDir('cancel-unreachable');
+  await assert.rejects(
+    () => runCancellationWitness({
+      root: repoRoot, container: 'fake-container', backendOrigin: 'http://127.0.0.1:1', taskId: 'T13',
+      out: unreachableOut, toolchain: fakeToolchain(), timeoutMs: 1000,
+    }),
+    (error) => error instanceof GateError
+      && error.details.cancellation.kind === CANCELLATION_WITNESS_KIND
+      && error.details.cancellation.defectObserved === null
+      && /could not sign in/u.test(error.message),
+  );
+  assert.equal(existsSync(join(unreachableOut, 'cancellation-witness.json')), true);
+
+  const notApplicable = await runCancellationWitness({
+    root: repoRoot, container: '', backendOrigin: 'http://127.0.0.1:1', taskId: 'T09', out,
+    toolchain: { run: async () => { throw new Error('the cancellation witness must not run for T09'); } },
   });
   assert.equal(notApplicable, null);
 });
