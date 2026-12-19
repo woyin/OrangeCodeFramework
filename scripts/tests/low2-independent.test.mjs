@@ -8,6 +8,7 @@ import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/
 import os from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { main, runAcceptance, verifySnapshot } from '../../benchmarks/evaluator/independent.mjs';
 import {
@@ -207,7 +208,7 @@ test('the verify CLI reports provenance without a lockfile, a package manager or
 
 test('the module entry point runs the CLI when executed directly', async (t) => {
   const root = await scratch(t);
-  const script = new URL('../../benchmarks/evaluator/independent.mjs', import.meta.url).pathname;
+  const script = fileURLToPath(new URL('../../benchmarks/evaluator/independent.mjs', import.meta.url));
   const run = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, 'verify', '--manifest', join(root, 'absent.json')], {
       stdio: ['ignore', 'pipe', 'pipe'],
