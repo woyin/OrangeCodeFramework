@@ -83,10 +83,9 @@ test('browser tooling reads the module package version and refuses an empty chro
   await mkdir(coreDir, { recursive: true });
   await writeFile(join(axeDir, 'index.js'), '');
   await writeFile(join(coreDir, 'package.json'), JSON.stringify({ version: '4.14.1' }));
-  assert.equal(
-    resolveAxeCorePackage({ name: '@axe-core/playwright', path: join(axeDir, 'index.js') }),
-    await realpath(join(coreDir, 'package.json')),
-  );
+  // Windows temp directories can be 8.3 short names; compare the resolved forms.
+  const resolvedAxe = resolveAxeCorePackage({ name: '@axe-core/playwright', path: join(axeDir, 'index.js') });
+  assert.equal(await realpath(resolvedAxe), await realpath(join(coreDir, 'package.json')));
   const fallback = resolveAxeCorePackage({ name: '@axe-core/playwright', path: join(directory, 'missing', 'index.js') });
   assert.ok(fallback === null || typeof fallback === 'string');
   const playwright = resolvePlaywrightModule();
